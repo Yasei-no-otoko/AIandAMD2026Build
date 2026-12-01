@@ -103,7 +103,9 @@ def validate_inputs(
         ))
     duplicates = find_duplicate_people(participants)
     issues.extend(ValidationIssue(
-        "possible_duplicate_person", "別IDの同一人物候補です。自動統合・削除しません。",
+        "possible_duplicate_person",
+        f"別IDの同一人物候補: {', '.join(group.participant_ids)}"
+        f"（{group.company_name}／{group.name}）。自動統合・削除しません。",
         participant_ids=group.participant_ids, company_names=(group.company_name,),
     ) for group in duplicates)
 
@@ -214,6 +216,7 @@ def select_recipients(
                 name=contact_name or group.display_name,
                 email=contact_email.strip() if confirmed and contact_email else None,
                 address_status="confirmed" if confirmed else "needs_review",
+                participant_ids_needing_review=() if confirmed else group.participant_ids,
             ))
         return recipients
 
