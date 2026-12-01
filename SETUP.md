@@ -27,3 +27,13 @@
 - OpenCode 2.4.3 では `opencode run -m 'aiand/moonshotai/kimi-k3.1-pro#low'` でモデルと推論量を指定できる。この環境のモデル一覧に `low`、`high`、`max` が表示された。[OpenCode モデル設定](https://opencode.ai/docs/models/#variants)
 - OpenAI Python SDK 3.61.0 の HTTP クライアントは従来の `httpx` から `httpx2` に変わっている。`AsyncOpenAI` の `base_url`、`max_retries=0`、Chat Completions の `max_completion_tokens`、`reasoning_effort`、`response_format` は利用できる。[OpenAI Python SDK 3.61.0](https://pypi.org/project/openai/3.61.0/) · [ai& Chat Completions](https://docs.aiand.com/api/chat-completions/)
 - ai& CLI 0.8.0 ではキーの標準出力への受け渡しは `aiand key export` を使う。既存のログインキーを使う場合、`--for https://api.aiand.com` で発行元との一致を確認できる。組織の残高は推論を実行せずに確認できる。[ai& CLI](https://docs.aiand.com/cli/) · [ai& 残高 API](https://docs.aiand.com/billing/balance/)
+
+## 文面生成の検証と実行証跡（C担当）
+
+- OpenAI Python SDK 3.61.0 の `httpx2.MockTransport` で、`await ...with_raw_response.create(...)` は `LegacyAPIResponse` を返し、同期メソッド `raw.parse()` の結果と `raw.headers` から証跡を得られることを確認した。生成結果は `finish_reason="stop"` で終了し、拒否やツール呼び出しがなく、JSONとスキーマの検証を通過した場合にキャッシュする。
+- `llm.py` が公開 ai& API 向けに作成するSDKクライアントでは、非ストリーミングの生成に `X-Aiand-Metrics: true` を付ける。成功区分ごとに `response_format`、`request_id`、`usage`、`model`、`inference_ms`、`cost` と `cost_currency` を保持する。欠落や不正な値は省略する。記録対象は検証済みの項目に限る。[ai& Response Headers](https://docs.aiand.com/reference/response-headers/)
+- HTTP 400でパラメータの非対応が明示された場合に、応答形式やトークン上限の引数を切り替える。切替結果は同じ一括生成内で共有する。一時障害・タイムアウト・不正JSONの再試行は全区分で合計1回まで。互換性のための切替はこの再試行枠と別に数える。SDKの自動再試行は無効にし、並行2件、リクエスト70秒、一括170秒を上限として設定する。
+- `inference_ms` は推論先が報告する処理時間で、`GenerationResult.elapsed_seconds` はアプリが文面生成に要した経過時間。ZIP準備までの時間は生成ボタンの押下から計る。請求総額は実行時に得たリクエストIDをai&の請求ログに照合する。
+- 現行の画面とZIPでは既存の `request_id` と `usage` を保持する。Aが出力を統合する際は `GenerationResult.response_metadata[audience]` から追加項目を取得できる。
+
+2026-12-01にCの作業ブランチで、提供CSVをStreamlitの `AppTest` から読み込んで計測した。基準日2027-02-04のv1は、公開ai& APIのKimi K3.1 Proを4回呼び出して16文面を生成し、ZIP準備まで36.68秒だった。請求ログで照合したこの4件の合計は6.1296円。v2への差し替えは4区分のキャッシュを利用し、追加推論0回、0.31秒で完了した。
