@@ -307,23 +307,10 @@ def restore_snapshot(content: bytes) -> None:
             send_absence_report=accepted_absence_report,
             email_template_version=email_template_version,
         )
-        fingerprints = {key: output_fingerprint(record) for key, record in records.items()}
-        if fingerprints != accepted["output_fingerprints"]:
-            # E added badge.dept_title after legacy ZIPs had been committed. Only
-            # a whole-snapshot exact match with that single badge field removed is
-            # an accepted compatibility path; mail and all other fields stay strict.
-            legacy_records = {
-                key: replace(record, payload={
-                    field: value for field, value in record.payload.items() if field != "dept_title"
-                }) if record.kind == "badge" and "dept_title" in record.payload else record
-                for key, record in records.items()
-            }
-            legacy_fingerprints = {
-                key: output_fingerprint(record) for key, record in legacy_records.items()
-            }
-            if legacy_fingerprints != accepted["output_fingerprints"]:
-                raise ValueError("確定版の出力指紋が再構築結果と一致しません")
-            records = legacy_records
+        compatible_records = restore_compatible_output_records(records, accepted["output_fingerprints"])
+        if compatible_records is None:
+            raise ValueError("確定版の出力指紋が再構築結果と一致しません")
+        records = compatible_records
         from render import render_badges
         current_art = render_badges(badge_rows(base_event, base_companies, base_people), title="参加証")
         empty_art = render_badges([], title="再印刷分")
@@ -395,6 +382,36 @@ def output_fingerprint(record: OutputRecord) -> str:
     content = json.dumps(record.payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), default=lambda value: _enum_value(value))
     return sha256(content.encode("utf-8")).hexdigest()
+
+
+def restore_compatible_output_records(
+    records: Mapping[str, OutputRecord], expected: Mapping[str, str]
+) -> dict[str, OutputRecord] | None:
+    """新形式を優先し、一致した側のrecordsを返す。旧形式もmail和其他項目は厳密に照合する。"""
+    if {key: output_fingerprint(record) for key, record in records.items()} == expected:
+        return dict(records)
+    legacy = {}
+    for key, record in records.items():
+        if record.kind != "badge":
+            legacy[key] = record
+            continue
+        role = record.payload.get("dept_title", "")
+        payload = {name: value for name, value in record.payload.items() if name != "dept_title"}
+        if role and isinstance(payload.get("line1"), str):
+            suffix = f"\n{role}"
+            if payload["line1"].endswith(suffix):
+                payload["line1"] = payload["line1"][:-len(suffix)]
+        legacy[key] = replace(record, payload=payload)
+    if {key: output_fingerprint(record) for key, record in legacy.items()} == expected:
+        return legacy
+    return None
+
+
+def output_fingerprints_match(
+    records: Mapping[str, OutputRecord], expected: Mapping[str, str]
+) -> bool:
+    """新形式を優先し、役職追加前の確定版も旧指紋として照合する。"""
+    return restore_compatible_output_records(records, expected) is not None
 
 
 def badge_specification() -> dict[str, Any]:

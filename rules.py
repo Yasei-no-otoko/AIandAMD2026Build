@@ -280,24 +280,32 @@ def build_badge_specs(
         name = participant.name.strip()
         department = participant.department.strip()
         title = participant.title.strip()
+        title_in_template = False
         if badge_type == "パートナー用":
             line1, line2 = company, f"{name} 様"
         elif badge_type == "社員用":
-            line1 = f"{department}　{title}" if category in show_title and title else department
+            title_in_template = category in show_title and bool(title)
+            line1 = f"{department}　{title}" if title_in_template else department
             line2 = name
         elif badge_type == "登壇者席用":
+            title_in_template = bool(title)
             line1 = f"{company}・{title}" if title else company
             line2 = f"{name} 様"
         else:
             # A customized type map may provide its own fixed templates.
-            line1 = str(type_spec.get("line1", "{会社名}")).format(会社名=company, 部署=department, 役職=title)
+            template = str(type_spec.get("line1", "{会社名}"))
+            title_in_template = "{役職}" in template
+            line1 = template.format(会社名=company, 部署=department, 役職=title)
             line2 = str(type_spec.get("line2", "{氏名}")).format(氏名=name)
         key = f"{event.event_id}|{participant.participant_id}|{badge_type}"
+        dept_title = title if title and not title_in_template else ""
+        if dept_title:
+            line1 = f"{line1}\n{dept_title}"
         badges[key] = BadgeSpec(
             key=key, participant_id=participant.participant_id, badge_type=badge_type,
             line1=line1, line2=line2, source_badge_type=participant.source_badge_type,
             matches_source_type=participant.source_badge_type == badge_type,
-            label=type_spec.get("label"),
+            label=type_spec.get("label"), dept_title=dept_title,
         )
     return badges
 
@@ -396,6 +404,7 @@ def build_output_records(
         outputs[key] = OutputRecord(
             key, "badge", participant_id=badge.participant_id, badge_type=badge.badge_type,
             payload={"line1": badge.line1, "line2": badge.line2,
-                     "badge_type": badge.badge_type, "label": badge.label},
+                     "badge_type": badge.badge_type, "label": badge.label,
+                     "dept_title": badge.dept_title},
         )
     return outputs
