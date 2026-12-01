@@ -15,7 +15,7 @@ import pytest
 from exports import build_drafts, render_exports
 from import_adapter import import_event, import_roster
 from rules import select_recipients
-from schemas import Audience, Draft, MailType, Recipient
+from schemas import Audience, Draft, MailType, Recipient, RSVP, SubmissionStatus
 
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "demo" / "provided" / "data"
@@ -188,39 +188,27 @@ def test_participant_and_company_ids_addresses_and_review_status():
     assert company.body.startswith("株式会社確認 様\n")
 
 
-def test_recipient_honorifics_are_not_duplicated_and_whitespace_is_trimmed():
-    people = [
-        _recipient("P0001", name="　髙橋 裕子　様　"),
-        _recipient("P0002", name="髙橋 裕子 御中"),
-        _recipient("P0003", name="   "),
+def test_participant_and_company_names_match_between_drafts_and_csv():
+    recipients = [
+        _recipient("P0001", name="髙橋 裕子", company_name="朝凪アーク電子株式会社"),
+        _recipient(
+            None,
+            mail_type=MailType.REMINDER,
+            company_id="C0001",
+            company_name="株式会社確認",
+            name="株式会社確認",
+            address_status="needs_review",
+        ),
     ]
-    drafts = build_drafts(_event(), people, _messages())
-    assert drafts[_event().event_id + "|P0001|invitation"].body.startswith(
-        "朝凪アーク電子株式会社\n髙橋 裕子 様\n"
-    )
-    assert drafts[_event().event_id + "|P0002|invitation"].body.startswith(
-        "朝凪アーク電子株式会社\n髙橋 裕子 様\n"
-    )
-    empty_name_body = drafts[_event().event_id + "|P0003|invitation"].body
-    assert not empty_name_body.startswith(" 様")
-    assert " 様 様" not in empty_name_body
+    drafts = build_drafts(_event(), recipients, _messages())
+    participant = drafts[_event().event_id + "|P0001|invitation"]
+    company = drafts[_event().event_id + "|C0001|reminder"]
 
-    company_recipient = _recipient(
-        None,
-        mail_type=MailType.REMINDER,
-        company_id="C0001",
-        company_name="　株式会社確認　御中　",
-        name="　確認 太郎　様　",
-        address_status="needs_review",
-    )
-    company = build_drafts(_event(), [company_recipient], _messages())[
-        company_recipient.key_for(_event().event_id)
-    ]
-    assert company.body.startswith("確認 太郎 様\n")
-    assert "株式会社確認" not in company.body
-    assert "御中" not in company.body
-    assert company.body.count("様") == 1
-    assert "様 様" not in company.body
+    assert participant.body.startswith("朝凪アーク電子株式会社\n髙橋 裕子 様\n")
+    assert company.body.startswith("株式会社確認 様\n")
+    rows = {row["出力ID"]: row for row in _rows(_zip_bytes(current=drafts), "drafts_current.csv")}
+    for draft in (participant, company):
+        assert rows[draft.key]["本文"] == draft.body
 
 
 def test_reminder_deadlines_and_overdue_message():
@@ -330,12 +318,28 @@ def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
     import app
     from llm import AudienceGeneration
 
-    event = _event()
-    participants = tuple(
+    # origin/codex/team-integration の build_drafts() で事前計算した旧版の固定値。
+    legacy_output_fingerprints = {
+        "event-2027-partner-kai|P0011|invitation":
+            "9ff544a5b6483bc732425b0597086c7cf647a7f68759236e2704bda266099bfd",
+        "event-2027-partner-kai|P0011|attendance_check":
+            "b6aafb5186bcbc0ca357c8bb742e3312ede6e62832cd6582cd02f8b78e045128",
+        "event-2027-partner-kai|candidate: 朝凪アーク電子株式会社 |reminder":
+            "468998358ab1e16cbfb168ea0dd3d3ca9917aee707f4e44d92391bff3237689b",
+    }
+    event = _event(datetime(2027, 2, 10, 12, 0, tzinfo=TOKYO))
+    base_participant = next(
         participant
         for participant in import_roster(DATA_DIR / "roster_v1.csv").participants
         if participant.participant_id == "P0011"
     )
+    participants = (replace(
+        base_participant,
+        name="　髙橋 裕子　様　",
+        company_name=" 朝凪アーク電子株式会社 ",
+        rsvp=RSVP.UNKNOWN,
+        submission_status=SubmissionStatus.MISSING,
+    ),)
     parts = app.decode_accepted_parts(_messages())
     records, _ = app.materialize_outputs(event, (), participants, parts)
     committed = {
@@ -370,7 +374,7 @@ def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
         for audience in Audience
     }
     snapshot = json.loads(json.dumps(app.snapshot_for_committed(committed)))
-    legacy_fingerprints = deepcopy(snapshot["accepted"]["output_fingerprints"])
+    snapshot["accepted"]["output_fingerprints"] = legacy_output_fingerprints
 
     app.st.session_state.clear()
     app.restore_snapshot(json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
@@ -379,9 +383,14 @@ def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
     assert restored is not None
     assert {
         key: app.output_fingerprint(record) for key, record in restored["records"].items()
-    } == legacy_fingerprints
-    assert all("【添付予定（実ファイル未提供）】" not in draft.body
-               for draft in restored["drafts"].values())
+    } == legacy_output_fingerprints
+    invitation = restored["drafts"]["event-2027-partner-kai|P0011|invitation"]
+    company = restored["drafts"][
+        "event-2027-partner-kai|candidate: 朝凪アーク電子株式会社 |reminder"
+    ]
+    assert invitation.body.startswith(" 朝凪アーク電子株式会社 \n　髙橋 裕子　様　 様\n")
+    assert "・会場地図.pdf（実ファイル未提供）" in invitation.body
+    assert company.body.startswith(" 朝凪アーク電子株式会社  様\n")
     assert app.st.session_state.metrics == {
         "api_calls": 0,
         "message_reuse": True,

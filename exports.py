@@ -55,25 +55,6 @@ def _part_text(part: Any, field: str) -> str:
     return value.strip()
 
 
-def _without_honorific(value: str | None) -> str:
-    name = (value or "").strip()
-    while name.endswith(("様", "御中")):
-        name = name[:-2 if name.endswith("御中") else -1].rstrip()
-    return name
-
-
-def _recipient_lines(recipient: Recipient) -> list[str]:
-    """会社宛と個人宛を分け、入力由来の敬称や外側の空白を重ねない。"""
-    name = _without_honorific(recipient.name)
-    company = _without_honorific(recipient.company_name)
-    if recipient.participant_id:
-        return [line for line in (company, f"{name} 様" if name else "") if line]
-    if not company:
-        company = name
-    recipient_label = name or company
-    return [f"{recipient_label} 様" if recipient_label else ""]
-
-
 def build_drafts(
     event: Event,
     recipients: Iterable[Recipient],
@@ -113,7 +94,10 @@ def build_drafts(
         body = template.render(
             **event_context,
             mail_type=mail_type.value,
-            recipient_lines=_recipient_lines(recipient),
+            recipient_name=recipient.name,
+            participant_company_name=(
+                recipient.company_name if recipient.participant_id and recipient.company_name else ""
+            ),
             opening=opening,
             closing=closing,
         )
