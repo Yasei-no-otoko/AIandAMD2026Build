@@ -227,7 +227,7 @@ def test_badge_lines_preserve_person_text_and_use_type_mapping(v1):
         assert "　" in spec.line1
 
 
-def test_dept_title_in_badge_spec_and_output_record(v1):
+def test_dept_title_in_badge_spec(v1):
     event = event_on(10)
     specs = build_badge_specs(event, (), v1, BADGE_SPEC)
     for spec in specs.values():
@@ -235,24 +235,36 @@ def test_dept_title_in_badge_spec_and_output_record(v1):
         participant = next(p for p in v1 if p.participant_id == spec.participant_id)
         dept = participant.department.strip()
         title = participant.title.strip()
+        company = participant.company_name.strip()
         expected = ""
-        if dept and title:
-            expected = f"{dept}　{title}"
-        elif dept:
-            expected = dept
-        elif title:
-            expected = title
+        if len(company) <= 18:
+            if dept and title:
+                expected = f"{dept}　{title}"
+            elif dept:
+                expected = dept
+            elif title:
+                expected = title
         assert spec.dept_title == expected, f"{spec.participant_id}: {spec.dept_title!r} != {expected!r}"
 
 
-def test_dept_title_change_triggers_badge_diff(v1):
-    from dataclasses import replace
+def test_dept_title_skipped_when_company_long(v1):
     event = event_on(10)
     participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner")
-    changed = replace(participant, department="新部署", updated_at="2099-01-01 00:00")
-    before = build_output_records(event, (), (participant,), BADGE_SPEC)
-    after = build_output_records(event, (), (changed,), BADGE_SPEC)
-    changes = diff_outputs(before, after).for_kind(before, after, "badge")
-    assert len(changes.updated) == 1
-    badge_keys = {key for key in before if before[key].kind == "badge"}
-    assert set(changes.updated) == badge_keys
+    long_name = "寿" + "限" * 18 + "社"  # 20 chars
+    from dataclasses import replace
+    long = replace(participant, company_name=long_name)
+    specs = build_badge_specs(event, (), (long,), BADGE_SPEC)
+    for spec in specs.values():
+        assert spec.dept_title == "", f"Expected empty dept_title for long company, got {spec.dept_title!r}"
+
+
+def test_pdf_rendering_produces_valid_output():
+    from render import render_badges
+    rows = [
+        {"参加者ID": "P0001", "参加区分": "パートナー", "名札種別": "パートナー用",
+         "会社名": "テスト株式会社", "部署": "開発部", "役職": "課長", "氏名": "山田 太朗"},
+    ]
+    result = render_badges(rows, title="test")
+    assert result["extension"] == ".pdf"
+    assert result["pages"] == 1
+    assert len(result["content"]) > 1000

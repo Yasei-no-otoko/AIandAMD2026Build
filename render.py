@@ -30,6 +30,9 @@ PX_TO_MM = 25.4 / 96
 
 
 def _build_dept_title(clean: dict[str, str]) -> str:
+    company = clean.get("会社名", "")
+    if len(company) > 18:
+        return ""
     dept = clean.get("部署", "")
     title_val = clean.get("役職", "")
     if dept and title_val:
@@ -193,6 +196,9 @@ class _DeptBadgeRenderer:
 
 
 def _build_dept_title_from_clean(clean: dict[str, str]) -> str:
+    company = clean.get("会社名", "")
+    if len(company) > 18:
+        return ""
     dept = clean.get("部署", "")
     title_val = clean.get("役職", "")
     if dept and title_val:

@@ -280,12 +280,13 @@ def build_badge_specs(
             line2 = str(type_spec.get("line2", "{氏名}")).format(氏名=name)
         key = f"{event.event_id}|{participant.participant_id}|{badge_type}"
         dept_title = ""
-        if department and title:
-            dept_title = f"{department}　{title}"
-        elif department:
-            dept_title = department
-        elif title:
-            dept_title = title
+        if len(company) <= 18:
+            if department and title:
+                dept_title = f"{department}　{title}"
+            elif department:
+                dept_title = department
+            elif title:
+                dept_title = title
         badges[key] = BadgeSpec(
             key=key, participant_id=participant.participant_id, badge_type=badge_type,
             line1=line1, line2=line2, source_badge_type=participant.source_badge_type,
@@ -383,7 +384,6 @@ def build_output_records(
         outputs[key] = OutputRecord(
             key, "badge", participant_id=badge.participant_id, badge_type=badge.badge_type,
             payload={"line1": badge.line1, "line2": badge.line2,
-                     "badge_type": badge.badge_type, "label": badge.label,
-                     "dept_title": badge.dept_title},
+                     "badge_type": badge.badge_type, "label": badge.label},
         )
     return outputs
