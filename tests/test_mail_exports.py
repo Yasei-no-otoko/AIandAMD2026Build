@@ -15,7 +15,7 @@ import pytest
 from exports import build_drafts, render_exports
 from import_adapter import import_event, import_roster
 from rules import select_recipients
-from schemas import Audience, Draft, MailType, Recipient, RSVP, SubmissionStatus
+from schemas import Attendance, Audience, Company, Draft, MailType, Recipient, RSVP, SubmissionStatus
 
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "demo" / "provided" / "data"
@@ -52,16 +52,21 @@ def _recipient(
     address_status: str = "confirmed",
     company_id: str | None = None,
     company_name: str = "朝凪アーク電子株式会社",
+    audience: Audience = Audience.PARTNER,
+    department: str = "",
+    actual_attendance: Attendance | None = None,
 ) -> Recipient:
     return Recipient(
         mail_type=mail_type,
-        audience=Audience.PARTNER if pid else None,
+        audience=audience if pid else None,
         participant_id=pid,
         company_id=company_id,
         company_name=company_name,
+        department=department,
         name=name,
         email=email,
         address_status=address_status,
+        actual_attendance=actual_attendance,
     )
 
 
@@ -185,7 +190,7 @@ def test_participant_and_company_ids_addresses_and_review_status():
     assert company.status == "address_needs_review"
     assert rows[company.key]["対象ID"] == "C0001"
     assert rows[company.key]["状態"] == "address_needs_review"
-    assert company.body.startswith("株式会社確認 様\n")
+    assert company.body.startswith("株式会社確認 御中\n")
 
 
 def test_participant_and_company_names_match_between_drafts_and_csv():
@@ -205,7 +210,7 @@ def test_participant_and_company_names_match_between_drafts_and_csv():
     company = drafts[_event().event_id + "|C0001|reminder"]
 
     assert participant.body.startswith("朝凪アーク電子株式会社\n髙橋 裕子 様\n")
-    assert company.body.startswith("株式会社確認 様\n")
+    assert company.body.startswith("株式会社確認 御中\n")
     rows = {row["出力ID"]: row for row in _rows(_zip_bytes(current=drafts), "drafts_current.csv")}
     for draft in (participant, company):
         assert rows[draft.key]["本文"] == draft.body
@@ -226,7 +231,7 @@ def test_reminder_deadlines_and_overdue_message():
     overdue_body = build_drafts(overdue, [reminder], _messages())[reminder.key_for(overdue.event_id)].body
 
     for body in (within_body, overdue_body):
-        assert "参加者情報の提出期限：2027年01月19日（火）" in body
+        assert "当初の提出期限：2027年01月19日（火）" in body
         assert "催促期限：2027年02月09日（火）" in body
     assert "期限までにご提出をお願いいたします。" in within_body
     assert "催促期限を過ぎています" not in within_body
@@ -246,12 +251,15 @@ def test_unprovided_attachments_match_body_and_csv():
     )
     reminder = build_drafts(_event(), [reminder_recipient], _messages())
     archive = _zip_bytes(current={**invitation, **reminder})
-    expected = "、".join(f"{name}（実ファイル未提供）" for name in _event().attachment_names)
-
     for row in _rows(archive, "drafts_current.csv"):
+        selected = (
+            _event().attachment_names if row["種類"] == MailType.INVITATION.value
+            else ("参加者情報登録シート.xlsx",)
+        )
+        expected = "、".join(f"{name}（実ファイル未提供）" for name in selected)
         assert row["必要添付"] == expected
         assert "【添付予定】\n" in row["本文"]
-        for name in _event().attachment_names:
+        for name in selected:
             assert f"・{name}（実ファイル未提供）" in row["本文"]
 
 
@@ -376,6 +384,17 @@ def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
     snapshot = json.loads(json.dumps(app.snapshot_for_committed(committed)))
     snapshot["accepted"]["output_fingerprints"] = legacy_output_fingerprints
 
+    # E以後のbadge.dept_titleを模擬しても、旧ZIPではその1項目だけを全件照合で除外する。
+    original_materialize = app.materialize_outputs
+    def with_era_badge_payload(*args, **kwargs):
+        records, drafts = original_materialize(*args, **kwargs)
+        return ({
+            key: replace(record, payload={**record.payload, "dept_title": record.payload["line1"]})
+            if record.kind == "badge" else record
+            for key, record in records.items()
+        }, drafts)
+    monkeypatch.setattr(app, "materialize_outputs", with_era_badge_payload)
+
     app.st.session_state.clear()
     app.restore_snapshot(json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
 
@@ -397,6 +416,235 @@ def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
         "restored": True,
         "response_metadata": {},
     }
+    assert all("dept_title" not in record.payload for record in restored["records"].values())
+
+    # 保存し直したlegacy Recordsも同じ厳密経路で再度復元できる。
+    saved_again = json.dumps(app.snapshot_for_committed(restored), ensure_ascii=False)
+    app.st.session_state.clear()
+    app.restore_snapshot(saved_again.encode("utf-8"))
+    assert app.st.session_state.committed["records"] == restored["records"]
+
+    # 非空名札を含む旧acceptedでfallbackを実証する。
+    confirmed_person = replace(participants[0], rsvp=RSVP.CONFIRMED)
+    badge_records, badge_drafts = original_materialize(
+        event, (), (confirmed_person,), parts, email_template_version=1,
+    )
+    badge_records = {
+        key: replace(record, payload={
+            field: value for field, value in record.payload.items() if field != "dept_title"
+        }) if record.kind == "badge" else record
+        for key, record in badge_records.items()
+    }
+    assert any(record.kind == "badge" for record in badge_records.values())
+    with_badge = {
+        "event": event, "participants": (confirmed_person,), "companies": (),
+        "records": badge_records, "drafts": badge_drafts, "message_parts": parts,
+        "version": 1, "model_id": "legacy-model", "generation_source": "実モデル生成",
+        "created_at": "2027-02-04T12:00:00+09:00", "tone": app.TONES[0],
+        "source_label": "名札あり旧版", "email_template_version": 1,
+        "send_absence_report": False,
+    }
+    app.st.session_state.editing = {
+        "event": event, "participants": (confirmed_person,), "companies": (),
+        "tone": app.TONES[0], "send_absence_report": False,
+    }
+    app.st.session_state.committed = with_badge
+    with_badge_snapshot = json.loads(json.dumps(
+        app.snapshot_for_committed(with_badge), ensure_ascii=False
+    ))
+    app.st.session_state.clear()
+    app.restore_snapshot(json.dumps(with_badge_snapshot, ensure_ascii=False).encode("utf-8"))
+    restored_badges = app.st.session_state.committed["records"]
+    assert any(record.kind == "badge" for record in restored_badges.values())
+    assert all("dept_title" not in record.payload for record in restored_badges.values())
+
+    # badgeだけの救済で、変更されたmail指紋を見過ごしてはいけない。
+    mail_key = next(key for key, record in badge_records.items() if record.kind == "mail")
+    with_badge_snapshot["accepted"]["output_fingerprints"][mail_key] = "0" * 64
+    app.st.session_state.clear()
+    with pytest.raises(ValueError, match="出力指紋"):
+        app.restore_snapshot(json.dumps(with_badge_snapshot, ensure_ascii=False).encode("utf-8"))
+
+
+def test_sample_invitation_actions_salutations_and_participant_ids():
+    partner = build_drafts(_event(), [_recipient()], _messages())
+    partner_body = next(iter(partner.values())).body
+    assert "参加者ID：P0001" in partner_body
+    assert "出欠のご返信" in partner_body
+    assert "参加者情報登録シートへのご記入" in partner_body
+    assert "2027年01月19日" in partner_body and "2027年02月12日" in partner_body
+    assert "持ち物：名刺、参加者ID（P0001形式）" in partner_body
+
+    for audience in (Audience.EMPLOYEE, Audience.MANAGER):
+        recipient = _recipient(
+            audience=audience, name="山﨑 奈々 さん", department="",
+        )
+        body = build_drafts(_event(), [recipient], _messages())[recipient.key_for(_event().event_id)].body
+        assert body.startswith("山﨑 奈々 さん\n")
+        assert "さん さん" not in body
+        assert "担当パートナーの確認" in body
+        assert "参加者ID：P0001" in body
+        assert not body.startswith("　")
+    employee = _recipient(audience=Audience.EMPLOYEE, name="渡邊 翔太", department="企画部")
+    body = build_drafts(_event(), [employee], _messages())[employee.key_for(_event().event_id)].body
+    assert body.startswith("企画部　渡邊 翔太 さん\n")
+
+    speaker = _recipient(audience=Audience.SPEAKER, name="髙橋 裕子 様")
+    body = build_drafts(_event(), [speaker], _messages())[speaker.key_for(_event().event_id)].body
+    assert body.startswith("朝凪アーク電子株式会社\n髙橋 裕子 様\n")
+    assert "様 様" not in body
+    assert "ご出席の可否、名札（会社・所属・氏名）の表記、機材の希望" in body
+
+
+def test_each_mail_sample_purpose_and_fixed_thanks_feedback():
+    event = _event()
+    attendance = _recipient(mail_type=MailType.ATTENDANCE_CHECK)
+    body = build_drafts(event, [attendance], _messages())[attendance.key_for(event.event_id)].body
+    assert "出席または欠席のご返信" in body
+    assert "返信期限（催促期限）：2027年02月09日（火）" in body
+    assert "名簿確定日：2027年02月12日（金）" in body
+    assert "行き違いで失礼いたしました" in body
+    assert "返信をもって確認" not in body
+
+    for audience, appreciation, request in (
+        (Audience.PARTNER, "ご参加いただき、誠にありがとうございました。", "当日のご感想"),
+        (Audience.EMPLOYEE, "運営にご協力いただき、誠にありがとうございました。", "運営改善"),
+        (Audience.MANAGER, "運営にご協力いただき、誠にありがとうございました。", "運営改善"),
+        (Audience.SPEAKER, "登壇者としてご協力いただき、誠にありがとうございました。", "進行や機材"),
+    ):
+        recipient = _recipient(
+            mail_type=MailType.THANKS, audience=audience,
+            actual_attendance=Attendance.ATTENDED,
+        )
+        draft = build_drafts(event, [recipient], _messages())[recipient.key_for(event.event_id)]
+        assert "開催日：2027年03月05日（金）" in draft.body
+        assert f"会場：{event.venue}" in draft.body
+        assert appreciation in draft.body and request in draft.body
+        assert "モックの前文です。" in draft.body and "モックの結文です。" in draft.body
+        assert draft.attachments == ()
+
+
+def test_attachment_selection_is_shared_by_body_and_csv_and_never_inferred():
+    event = _event()
+    event = replace(event, attachment_names=(*event.attachment_names, "未分類メモ.txt"))
+    recipients = [
+        _recipient("P0001"),
+        _recipient("P0002", audience=Audience.EMPLOYEE),
+        _recipient("P0003", audience=Audience.SPEAKER),
+        _recipient("P0004", mail_type=MailType.ATTENDANCE_CHECK),
+        _recipient("P0005", mail_type=MailType.THANKS, actual_attendance=Attendance.ATTENDED),
+        _recipient(None, mail_type=MailType.REMINDER, company_id="C1", name="会社"),
+    ]
+    drafts = build_drafts(event, recipients, _messages())
+    expected = {
+        (None, MailType.INVITATION): _event().attachment_names,
+        (Audience.PARTNER, MailType.INVITATION): _event().attachment_names,
+        (Audience.EMPLOYEE, MailType.INVITATION): ("会場地図.pdf", "プログラム.pdf"),
+        (Audience.SPEAKER, MailType.INVITATION): ("会場地図.pdf", "プログラム.pdf"),
+        (Audience.PARTNER, MailType.ATTENDANCE_CHECK): (),
+        (Audience.PARTNER, MailType.THANKS): (),
+        (None, MailType.REMINDER): ("参加者情報登録シート.xlsx",),
+    }
+    for draft in drafts.values():
+        key = (draft.recipient.audience, draft.mail_type)
+        assert draft.attachments == expected[key]
+        assert "未分類メモ.txt" not in draft.body
+        for name in _event().attachment_names:
+            assert (name in draft.body) == (name in draft.attachments)
+    for row in _rows(_zip_bytes(current=drafts), "drafts_current.csv"):
+        draft = drafts[row["出力ID"]]
+        listed = tuple(draft.attachments or ())
+        assert row["必要添付"] == "、".join(f"{name}（実ファイル未提供）" for name in listed)
+        assert (row["種類"] != MailType.THANKS.value) or not row["必要添付"]
+
+
+def test_absence_report_is_fixed_transparent_and_without_attachments_or_kimi_prose():
+    event = _event()
+    recipient = _recipient(
+        mail_type=MailType.THANKS, actual_attendance=Attendance.ABSENT,
+    )
+    assert build_drafts(event, [recipient], _messages()) == {}
+    draft = build_drafts(
+        event, [recipient], _messages(), send_absence_report=True,
+    )[recipient.key_for(event.event_id)]
+    assert "【開催報告】" in draft.subject
+    assert "モックの前文です。" not in draft.body and "モックの結文です。" not in draft.body
+    assert "お礼" not in draft.body and "次回" not in draft.body
+    assert "お約束するものではありません" not in draft.body
+    assert draft.attachments == ()
+    row = _rows(_zip_bytes(current={draft.key: draft}), "drafts_current.csv")[0]
+    assert row["用途"] == "開催報告（実参加欠席確認済み）"
+    assert row["必要添付"] == ""
+
+    # Direct legacy calls cannot accidentally turn an absence into attendee thanks.
+    legacy = build_drafts(
+        event, [recipient], _messages(), email_template_version=1,
+        send_absence_report=True,
+    )[recipient.key_for(event.event_id)]
+    assert "開催内容の記録としてご確認ください" in legacy.body
+    assert "モックの前文です。" not in legacy.body
+
+
+def test_absence_policy_uses_only_explicit_actual_attendance_and_event_boundary():
+    base = next(p for p in import_roster(DATA_DIR / "roster_v1.csv").participants
+                if p.participant_id == "P0011")
+    absent = replace(base, actual_attendance=Attendance.ABSENT, rsvp=RSVP.UNKNOWN)
+    at_end = _event(datetime(2027, 3, 5, 18, 0, tzinfo=TOKYO))
+    after = _event(datetime(2027, 3, 5, 18, 1, tzinfo=TOKYO))
+    assert not select_recipients(at_end, (), (absent,), MailType.THANKS, send_absence_report=True)
+    assert not select_recipients(after, (), (absent,), MailType.THANKS)
+    selected = select_recipients(after, (), (absent,), MailType.THANKS, send_absence_report=True)
+    assert len(selected) == 1 and selected[0].actual_attendance == Attendance.ABSENT
+    assert not select_recipients(
+        after, (), (replace(base, rsvp=RSVP.DECLINED),), MailType.THANKS,
+        send_absence_report=True,
+    )
+    assert not select_recipients(
+        after, (), (replace(absent, actual_attendance=Attendance.UNKNOWN),), MailType.THANKS,
+        send_absence_report=True,
+    )
+    assert not select_recipients(
+        after, (), (replace(absent, audience=Audience.EMPLOYEE),), MailType.THANKS,
+        send_absence_report=True,
+    )
+    assert not select_recipients(
+        after, (), (replace(absent, excluded=True),), MailType.THANKS,
+        send_absence_report=True,
+    )
+    company = Company(base.company_name, company_id="C1", actual_attendance={"P0011": Attendance.ATTENDED})
+    attended = select_recipients(
+        after, (company,), (absent,), MailType.THANKS, send_absence_report=True,
+    )
+    assert len(attended) == 1 and attended[0].actual_attendance == Attendance.ATTENDED
+
+
+def test_new_template_sanitizes_only_cached_attachment_claims():
+    parts = deepcopy(_messages())
+    parts[Audience.PARTNER.value][MailType.INVITATION.value].update(
+        opening="資料を添付いたしました。", closing="同封の資料をご確認ください。",
+    )
+    event = _event()
+    recipient = _recipient()
+    new = build_drafts(event, [recipient], parts)[recipient.key_for(event.event_id)]
+    assert "添付いたしました" not in new.body and "同封の資料" not in new.body
+    assert new.body.count("平素よりお世話になっております。") == 1
+    assert new.body.count("ご確認のほど、よろしくお願いいたします。") >= 1
+    legacy = build_drafts(
+        event, [recipient], parts, email_template_version=1,
+    )[recipient.key_for(event.event_id)]
+    assert "資料を添付いたしました。" in legacy.body
+    assert "同封の資料をご確認ください。" in legacy.body
+
+
+def test_missing_registration_sheet_does_not_assume_sheet_submission():
+    event = replace(_event(), attachment_names=("会場地図.pdf", "プログラム.pdf"))
+    for recipient in (
+        _recipient(),
+        _recipient(None, mail_type=MailType.REMINDER, company_id="C1", name="会社"),
+    ):
+        draft = build_drafts(event, [recipient], _messages())[recipient.key_for(event.event_id)]
+        assert "登録シート" not in draft.body
+        assert "事務局へ" in draft.body
 
 
 def _all_drafts(event, participants):
