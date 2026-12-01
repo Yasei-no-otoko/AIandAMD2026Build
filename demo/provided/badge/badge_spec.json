@@ -1,0 +1,120 @@
+{
+  "版": "1.0",
+  "説明": "卓上名札台紙の寸法仕様。長さの単位はmm、線幅と文字サイズの単位はpt。描画コードはこのファイルだけから寸法を読む。",
+  "paper": {
+    "name": "A4",
+    "orientation": "portrait",
+    "width_mm": 210,
+    "height_mm": 297
+  },
+  "grid": {
+    "cols": 2,
+    "rows": 2,
+    "cell_width_mm": 105,
+    "cell_height_mm": 148.5,
+    "fill_order": "左上→右上→左下→右下"
+  },
+  "fold": {
+    "position_from_cell_bottom_mm": 74.25,
+    "face_width_mm": 105,
+    "face_height_mm": 74.25,
+    "line": {
+      "width_pt": 0.5,
+      "color": "#808080",
+      "dash_mm": [2.0, 1.5]
+    }
+  },
+  "cut_line": {
+    "width_pt": 0.3,
+    "color": "#808080"
+  },
+  "safe_margin_mm": 5,
+  "band": {
+    "offset_from_fold_mm": 5,
+    "height_mm": 4,
+    "speaker_height_mm": 7,
+    "inset_left_right_mm": 5
+  },
+  "line1": {
+    "top_from_fold_mm": 14,
+    "height_mm": 12,
+    "max_pt": 14,
+    "min_pt": 9,
+    "max_lines": 2,
+    "color": "#333333",
+    "bold": false
+  },
+  "line2": {
+    "top_from_fold_mm": 28,
+    "height_mm": 41.25,
+    "max_pt": 40,
+    "min_pt": 20,
+    "max_lines": 2,
+    "color": "#111111",
+    "bold": true
+  },
+  "line_spacing": 1.2,
+  "shrink_step_pt": 0.5,
+  "types": {
+    "パートナー用": {
+      "band_color": "#1E5AA8",
+      "line1": "{会社名}",
+      "line2": "{氏名} 様",
+      "label": null
+    },
+    "社員用": {
+      "band_color": "#2E8B57",
+      "line1": "{部署}",
+      "line1_with_title": "{部署}　{役職}",
+      "line2": "{氏名}",
+      "label": null
+    },
+    "登壇者席用": {
+      "band_color": "#C62828",
+      "line1": "{会社名}・{役職}",
+      "line1_without_title": "{会社名}",
+      "line2": "{氏名} 様",
+      "label": "登壇者",
+      "label_pt": 13,
+      "label_color": "#FFFFFF"
+    }
+  },
+  "type_mapping": {
+    "説明": "参加区分から名札種別への割当。部長を登壇者席用にしたい場合などはここを変える。",
+    "パートナー": "パートナー用",
+    "社員": "社員用",
+    "部長": "社員用",
+    "登壇者": "登壇者席用"
+  },
+  "show_title_categories": ["部長"],
+  "output_order": ["パートナー用", "社員用", "登壇者席用"],
+  "new_page_per_type": true,
+  "fonts": [
+    {
+      "family": "BIZ UDゴシック",
+      "regular": [
+        {"path": "/mnt/c/Windows/Fonts/BIZ-UDGothicR.ttc", "subfont_index": 0},
+        {"path": "C:/Windows/Fonts/BIZ-UDGothicR.ttc", "subfont_index": 0},
+        {"path": "/usr/share/fonts/truetype/fonts-morisawa-bizud-gothic/BIZUDGothic-Regular.ttf", "subfont_index": 0},
+        {"path": "~/.local/share/fonts/BIZUDGothic-Regular.ttf", "subfont_index": 0}
+      ],
+      "bold": [
+        {"path": "/mnt/c/Windows/Fonts/BIZ-UDGothicB.ttc", "subfont_index": 0},
+        {"path": "C:/Windows/Fonts/BIZ-UDGothicB.ttc", "subfont_index": 0},
+        {"path": "/usr/share/fonts/truetype/fonts-morisawa-bizud-gothic/BIZUDGothic-Bold.ttf", "subfont_index": 0},
+        {"path": "~/.local/share/fonts/BIZUDGothic-Bold.ttf", "subfont_index": 0}
+      ]
+    },
+    {
+      "family": "IPAexゴシック",
+      "regular": [
+        {"path": "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf", "subfont_index": 0},
+        {"path": "/usr/share/fonts/truetype/ipaexfont-gothic/ipaexg.ttf", "subfont_index": 0},
+        {"path": "C:/Windows/Fonts/ipaexg.ttf", "subfont_index": 0},
+        {"path": "~/.local/share/fonts/ipaexg.ttf", "subfont_index": 0}
+      ],
+      "bold": []
+    }
+  ],
+  "print_note": "必ず「実際のサイズ（100%）」で印刷する。「用紙に合わせる」「ページに合わせる」は使わない。縮小されると寸法がずれ、折り目と枠が合わなくなる。"
+}
