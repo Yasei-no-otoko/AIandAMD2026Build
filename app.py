@@ -437,6 +437,12 @@ def generate_candidate() -> None:
         validation = validate_inputs(data["event"], data["companies"], data["participants"])
         if validation.errors:
             raise ValueError("必須入力エラーがあります。入力タブを確認してください")
+        for field_name, label, enum_type in (
+            ("audience", "参加区分", Audience), ("rsvp", "出欠", RSVP),
+            ("submission_status", "提出状況", SubmissionStatus),
+        ):
+            if any(not isinstance(getattr(person, field_name), enum_type) for person in data["participants"]):
+                raise ValueError(f"不明な{label}があります。『取込・確認』タブの赤字行を修正してください")
         if data["event"].purpose not in PURPOSES or data["tone"] not in TONES:
             raise ValueError("モデルには一般化した目的・文体の選択肢だけを渡せます")
         result = generate_message_parts(
@@ -573,7 +579,7 @@ def update_companies_from_editor(edited: pd.DataFrame) -> None:
 
 
 def input_tab() -> None:
-    st.subheader("入力と業務確認")
+    st.subheader("①② 取込・入力と業務確認")
     col1, col2 = st.columns(2)
     if col1.button("提供v1を読み込む", key="load_demo_v1_button", width="stretch"):
         load_inputs(DEMO / "roster_v1.csv", DEMO / "event.json", keep_supplementals=False)
@@ -660,8 +666,20 @@ def input_tab() -> None:
         "roster_template.csv", "text/csv", key="roster_template_download")
 
 
+def build_undetermined_previews(event: Event, kind: MailType,
+                                message_parts: dict[str, Any]) -> dict[str, Draft]:
+    """画面だけの4区分プレビュー。確定出力とは別の、区分別仮IDを使う。"""
+    from exports import build_drafts
+    from schemas import Recipient
+    return build_drafts(event, [Recipient(
+        mail_type=kind, participant_id=f"__undetermined_preview_{audience.value}__",
+        audience=audience, name=f"宛先未確定（{AUDIENCE_LABELS[audience]}）",
+        company_name="", address_status="needs_review",
+    ) for audience in Audience], message_parts)
+
+
 def mail_tab() -> None:
-    st.subheader("メール下書き")
+    st.subheader("③ メール下書きの確認")
     committed = st.session_state.committed
     if not committed:
         st.info("入力後、『変更・出力』タブから一括生成してください。")
@@ -676,12 +694,7 @@ def mail_tab() -> None:
     options = [draft.key for draft in selected_drafts]
     if not options:
         st.info("この時点の宛先対象は0件です。以下は実在者を宛先にしない、4区分の宛先未確定プレビューです。")
-        from exports import build_drafts
-        from schemas import Recipient
-        previews = build_drafts(committed["event"], [Recipient(
-            mail_type=kind, participant_id="__undetermined_preview__", audience=audience,
-            name=f"宛先未確定（{AUDIENCE_LABELS[audience]}）", company_name="", address_status="needs_review",
-        ) for audience in Audience], committed["message_parts"])
+        previews = build_undetermined_previews(committed["event"], kind, committed["message_parts"])
         for preview in previews.values():
             with st.expander(f"{AUDIENCE_LABELS[preview.recipient.audience]}／{preview.subject}"):
                 st.caption("宛先未確定・出力件数0件。確定出力IDには含めません。")
@@ -697,7 +710,7 @@ def mail_tab() -> None:
 
 
 def badge_tab() -> None:
-    st.subheader("名札・席札")
+    st.subheader("③ 名札・席札の確認")
     committed = st.session_state.committed
     if not committed:
         st.info("一括生成後に、A4縦2×2の現行台紙を表示します。")
@@ -737,7 +750,7 @@ def badge_change_counts(changes: ChangeSet, current: dict[str, OutputRecord], pr
 
 
 def output_tab() -> None:
-    st.subheader("変更・出力")
+    st.subheader("③④⑤ 生成・差分・ZIP")
     data = st.session_state.editing
     committed = st.session_state.committed
     if not data:
@@ -867,7 +880,15 @@ def main() -> None:
     sidebar()
     data = st.session_state.editing
     committed = st.session_state.committed
+    st.markdown("**操作の順序:** ① 取込 → ② 入力と業務確認 → ③ 一括生成・確定／下書き・台紙確認 → ④ 差分・失効確認 → ⑤ 確定版ZIP")
     if data:
+        if committed:
+            badge_count = sum(record.kind == "badge" for record in committed["records"].values())
+            accepted_summary = (f"v{committed['version']}（下書き{len(committed['drafts'])}件／名札{badge_count}枚／"
+                                f"失効出力{len(committed['changes'].revoked)}件）")
+        else:
+            accepted_summary = "未生成"
+        st.caption(f"編集中の基準日時: {data['event'].effective_as_of.isoformat()} ｜ 確定版: {accepted_summary}")
         participants = data["participants"]
         missing_companies = len({p.company_name for p in participants if p.submission_status == SubmissionStatus.MISSING})
         roster_diff = business_diff(committed["participants"], participants) if committed else None
@@ -886,7 +907,9 @@ def main() -> None:
             accepted_previous = st.session_state.previous_committed
             accepted_counts = badge_change_counts(committed["changes"], committed["records"], accepted_previous["records"] if accepted_previous else {})
             st.caption(f"確定済み v{committed['version']} の名札実績（新規 / 更新 / 失効）: {accepted_counts[0]} / {accepted_counts[1]} / {accepted_counts[2]}")
-    tab_input, tab_mail, tab_badge, tab_output = st.tabs(["入力", "メール", "名札・席札", "変更・出力"])
+    tab_input, tab_mail, tab_badge, tab_output = st.tabs([
+        "①② 取込・確認", "③ メール下書き", "③ 名札・席札", "③④⑤ 生成・差分・ZIP",
+    ])
     with tab_input:
         input_tab()
     with tab_mail:
