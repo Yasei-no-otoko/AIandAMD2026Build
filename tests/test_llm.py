@@ -310,3 +310,348 @@ def test_sync_public_wrapper():
         audiences=["partner"], client=successful_client(), cache={}
     )
     assert result.complete
+
+
+def test_subject_fragment_rejects_line_breaks():
+    for line_break in ("\n", "\r", "\u2028", "\u2029"):
+        invalid = payload()
+        invalid["messages"]["invitation"]["subject_fragment"] = f"案内{line_break}続き"
+        with pytest.raises(ValidationError):
+            llm.AudienceGeneration.model_validate(invalid)
+
+
+def test_non_stop_refusal_and_tool_calls_are_never_cached():
+    variants = [
+        response(finish_reason="content_filter"),
+        response(finish_reason="tool_calls"),
+        SimpleNamespace(
+            _request_id="req-refusal",
+            choices=[SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(
+                    content=json.dumps(payload()), refusal="cannot", tool_calls=None
+                ),
+            )],
+        ),
+        SimpleNamespace(
+            _request_id="req-tool",
+            choices=[SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(
+                    content=json.dumps(payload()),
+                    refusal=None,
+                    tool_calls=[SimpleNamespace(id="tool-id")],
+                ),
+            )],
+        ),
+    ]
+    for variant in variants:
+        cache = {}
+        result = run(Client(variant), audiences=["partner"], cache=cache)
+        assert result.successes == {}
+        assert result.failures["partner"].kind == "incomplete_response"
+        assert result.additional_attempts == 0
+        assert cache == {}
+
+
+def test_invalid_metadata_is_omitted_without_losing_valid_text():
+    malformed = response()
+    malformed._request_id = "bad\nrequest"
+    malformed.usage = SimpleNamespace(
+        prompt_tokens=True, completion_tokens=-1, total_tokens="200"
+    )
+    result = run(Client(malformed), audiences=["partner"])
+    assert result.complete
+    metadata = result.response_metadata["partner"]
+    assert metadata.request_id is None
+    assert metadata.usage is None
+
+
+def test_raw_header_metadata_is_bounded_and_cost_currency_stays_paired():
+    parsed = response()
+    parsed._request_id = "bad\nrequest"
+    generated, metadata = llm._parse_response(
+        parsed,
+        "partner",
+        headers={
+            "X-Request-ID": " req-from-header ",
+            "X-Model": "moonshotai/kimi-k3.1-pro",
+            "X-Inference-Ms": "123",
+            "X-Cost": "0.0123",
+            "X-Cost-Currency": "USD",
+        },
+        response_format="json_object",
+    )
+    assert generated.audience == "partner"
+    assert metadata.model_dump(mode="json") == {
+        "request_id": "req-from-header",
+        "usage": {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
+        "response_format": "json_object",
+        "model": "moonshotai/kimi-k3.1-pro",
+        "inference_ms": 123,
+        "cost": "0.0123",
+        "cost_currency": "usd",
+    }
+    for bad_cost in ("NaN", "-1", "9" * 100, "not-a-number"):
+        metadata = llm._parse_response(
+            response(), "partner",
+            headers={"X-Cost": bad_cost, "X-Cost-Currency": "usd"},
+        )[1]
+        assert metadata.cost is None
+        assert metadata.cost_currency is None
+    generated, metadata = llm._parse_response(
+        response(), "partner",
+        headers={"X-Cost": "0.1", "X-Cost-Currency": ["usd"]},
+    )
+    assert generated.audience == "partner"
+    assert metadata.cost is None
+    assert metadata.cost_currency is None
+
+
+def test_compatibility_fallback_is_shared_without_using_retry_budget(monkeypatch):
+    monkeypatch.setattr(llm, "MAX_CONCURRENCY", 1)
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise BadRequest("response_format json_schema is unsupported")
+        if len(calls) == 2:
+            raise BadRequest("unknown parameter max_completion_tokens")
+        audience = kwargs["messages"][0]["content"].split("区分 ")[1].split(" ")[0]
+        return response(audience)
+
+    result = run(Client(create))
+    assert result.complete
+    assert result.api_calls == 6
+    assert result.additional_attempts == 0
+    assert result.response_metadata["partner"].response_format == "json_object"
+    assert result.response_metadata["speaker"].response_format == "json_object"
+    for kwargs in calls[2:]:
+        assert kwargs["response_format"] == {"type": "json_object"}
+        assert kwargs["max_tokens"] == 4096
+        assert "max_completion_tokens" not in kwargs
+
+
+def test_late_old_token_parameter_success_does_not_rewind_compatibility(monkeypatch):
+    monkeypatch.setattr(llm, "MAX_CONCURRENCY", 2)
+    first_started = asyncio.Event()
+    allow_first_return = asyncio.Event()
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        audience = kwargs["messages"][0]["content"].split("区分 ")[1].split(" ")[0]
+        if audience == "partner":
+            first_started.set()
+            await allow_first_return.wait()
+            return response(audience)
+        if audience == "employee" and "max_completion_tokens" in kwargs:
+            await first_started.wait()
+            raise BadRequest("unknown parameter max_completion_tokens")
+        if audience == "employee":
+            allow_first_return.set()
+        return response(audience)
+
+    result = run(Client(create))
+    assert result.complete
+    later = [kwargs for kwargs in calls if "manager" in kwargs["messages"][0]["content"]]
+    assert all(kwargs["max_tokens"] == 4096 for kwargs in later)
+    assert all("max_completion_tokens" not in kwargs for kwargs in later)
+
+
+def test_sdk_timeout_is_classified_as_timeout():
+    import openai
+    import httpx2
+
+    error = openai.APITimeoutError(request=httpx2.Request("POST", "https://example.test/v1/chat/completions"))
+    assert llm._classify(error) == "timeout"
+    assert llm._is_transient(error) is False
+
+
+def test_openai_361_nonstream_mock_transport_exposes_raw_metadata_and_metrics():
+    import httpx2
+    import openai
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        body = json.loads(request.content)
+        audience = body["messages"][0]["content"].split("区分 ")[1].split(" ")[0]
+        body_payload = payload(audience)
+        return httpx2.Response(
+            200,
+            request=request,
+            headers={
+                "X-Request-ID": f"req-{audience}",
+                "X-Model": "moonshotai/kimi-k3.1-pro",
+                "X-Inference-Ms": "42",
+                "X-Cost": "0.0042",
+                "X-Cost-Currency": "jpy",
+            },
+            json={
+                "id": f"chat-{audience}",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "moonshotai/kimi-k3.1-pro",
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(body_payload, ensure_ascii=False),
+                    },
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+            },
+        )
+
+    async def exercise():
+        transport = httpx2.MockTransport(handler)
+        async with httpx2.AsyncClient(transport=transport) as http_client:
+            client = openai.AsyncOpenAI(
+                api_key="dummy-mock-only",
+                base_url="https://api.aiand.com/v1",
+                http_client=http_client,
+                max_retries=0,
+            )
+            result = await llm.agenerate_message_parts(client=client, cache={})
+            # モックでSDK現物の raw/parse 形も直接固定する。
+            raw = await client.chat.completions.with_raw_response.create(
+                model=llm.MODEL_ID,
+                messages=llm._messages(llm.GenerationContext(), "partner"),
+            )
+            parsed = raw.parse()
+            assert parsed._request_id == "req-partner"
+            assert raw.headers["X-Inference-Ms"] == "42"
+            raw_result, raw_metadata = llm._parse_response(
+                parsed, "partner", headers=raw.headers, response_format="json_object"
+            )
+            assert raw_result.audience == "partner"
+            assert raw_metadata.inference_ms == 42
+            assert raw_metadata.cost == llm.Decimal("0.0042")
+            assert raw_metadata.cost_currency == "jpy"
+            return result
+
+    result = asyncio.run(exercise())
+    assert result.complete
+    assert len(requests) == 5
+    metadata = result.response_metadata["partner"]
+    assert metadata.request_id == "req-partner"
+    assert metadata.response_format == "json_schema"
+    # 呼出し側が作ったSDKへはヘッダーを追加しない。
+    assert all("X-Aiand-Metrics" not in request.headers for request in requests)
+    assert all(request.headers.get("stream") != "true" for request in requests)
+
+
+def test_owned_public_client_opts_into_metrics_without_network(monkeypatch):
+    import httpx2
+    import openai
+
+    requests = []
+    def handler(request):
+        requests.append(request)
+        body = json.loads(request.content)
+        audience = body["messages"][0]["content"].split("区分 ")[1].split(" ")[0]
+        return httpx2.Response(
+            200,
+            request=request,
+            headers={
+                "X-Request-ID": "req-owned-public",
+                "X-Model": llm.MODEL_ID,
+                "X-Inference-Ms": "55",
+                "X-Cost": "0.0055",
+                "X-Cost-Currency": "usd",
+            },
+            json={
+                "id": "chat", "object": "chat.completion", "created": 1, "model": llm.MODEL_ID,
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps(payload(audience)),
+                }}],
+            },
+        )
+
+    transport = httpx2.MockTransport(handler)
+    http_client = httpx2.AsyncClient(transport=transport)
+    real_constructor = openai.AsyncOpenAI
+    def factory(**kwargs):
+        assert kwargs["default_headers"] == {"X-Aiand-Metrics": "true"}
+        return real_constructor(**kwargs, http_client=http_client)
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", factory)
+    monkeypatch.setenv("AIAND_BASE_URL", "https://api.aiand.com/v1")
+    monkeypatch.setenv("AIAND_API_KEY", "dummy-mock-only")
+    result = asyncio.run(llm.agenerate_message_parts(audiences=["partner"], cache={}))
+    asyncio.run(http_client.aclose())
+    assert result.complete
+    assert requests[0].headers["X-Aiand-Metrics"] == "true"
+    assert json.loads(requests[0].content).get("stream") is not True
+    assert result.elapsed_seconds >= 0
+    metadata = result.response_metadata["partner"]
+    assert metadata.request_id == "req-owned-public"
+    assert metadata.inference_ms == 55
+    assert metadata.cost == llm.Decimal("0.0055")
+    assert metadata.cost_currency == "usd"
+
+
+def test_invalid_schema_400_does_not_trigger_compatibility_fallback():
+    client = Client(BadRequest(
+        "Invalid schema for response_format: keyword patternProperties is unsupported"
+    ))
+    result = run(client, audiences=["partner"])
+    assert len(client.create.calls) == 1
+    assert result.failures["partner"].kind == "api_error"
+    assert result.additional_attempts == 0
+
+
+def test_explicit_unsupported_response_format_uses_second_format():
+    client = Client([BadRequest("Unsupported parameter: response_format"), response()])
+    result = run(client, audiences=["partner"])
+    assert result.complete
+    assert len(client.create.calls) == 2
+    assert client.create.calls[-1]["response_format"] == {"type": "json_object"}
+    assert result.response_metadata["partner"].response_format == "json_object"
+
+
+def test_structured_sdk_schema_errors_never_fall_back():
+    for code, message in (
+        (["unsupported_parameter"], "Unsupported parameter: response_format"),
+        ("unsupported_value", "Invalid schema for response_format: validation failed"),
+    ):
+        error = BadRequest(message)
+        error.body = {"param": "response_format", "code": code}
+        client = Client([error, response()])
+        result = run(client, audiences=["partner"])
+        assert len(client.create.calls) == 1
+        assert result.failures["partner"].kind == "api_error"
+
+
+def test_structured_sdk_unsupported_parameter_falls_back():
+    error = BadRequest("Unsupported parameter: response_format")
+    error.body = {"param": "response_format", "code": "unsupported_parameter"}
+    client = Client([error, response()])
+    result = run(client, audiences=["partner"])
+    assert result.complete
+    assert len(client.create.calls) == 2
+
+
+def test_schema_validation_failure_does_not_consume_retry_budget():
+    invalid = payload()
+    invalid["messages"]["invitation"].pop("opening")
+    client = Client(response(content=json.dumps(invalid)))
+    result = run(client, audiences=["partner"])
+    assert len(client.create.calls) == 1
+    assert result.failures["partner"].kind == "validation_error"
+    assert result.additional_attempts == 0
+
+
+def test_generic_injected_mock_only_uses_create():
+    from unittest.mock import AsyncMock, MagicMock
+
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(return_value=response())
+    result = run(client, audiences=["partner"])
+    assert result.complete
+    client.chat.completions.create.assert_awaited_once()
+    client.chat.completions.with_raw_response.create.assert_not_called()
