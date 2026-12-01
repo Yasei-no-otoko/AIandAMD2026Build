@@ -283,3 +283,81 @@ def test_apptest_four_audience_previews_have_distinct_ids_and_stay_out_of_zip(at
                 text = archive.read(name).decode("utf-8-sig")
                 assert "__undetermined_preview_" not in text
     assert set(at.session_state["committed"]["drafts"]) == original_keys
+
+
+def test_apptest_preview_body_tracks_selected_id_and_matches_csv(at):
+    archive_bytes = generate_v1(at)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        rows = {row["出力ID"]: row for row in csv.DictReader(io.StringIO(
+            archive.read("drafts_current.csv").decode("utf-8-sig")
+        ))}
+    committed = at.session_state["committed"]
+    keys = sorted(
+        key for key, draft in committed["drafts"].items()
+        if draft.mail_type == MailType.INVITATION
+    )
+    assert len(keys) >= 2
+    for key in keys[:2]:
+        at.selectbox(key="draft_preview_select").select(key).run()
+        assert not at.exception
+        draft = committed["drafts"][key]
+        widget = next(item for item in at.text_area
+                      if item.key == f"draft_body_preview_v1_{key}")
+        assert widget.value == rows[key]["本文"] == draft.body
+        assert rows[key]["件名"] == draft.subject
+        assert rows[key]["宛先"] == "、".join(draft.to)
+        assert any(f"**件名:** {draft.subject}" in item.value for item in at.markdown)
+
+
+def test_apptest_absence_option_default_v1_to_v2_and_repeated_snapshot_restore(at):
+    load_v1(at)
+    option = at.checkbox(key="absence_report_checkbox")
+    assert option.value is False and option.disabled is True
+    at.date_input(key="as_of_date_input").set_value(date(2027, 3, 6)).run()
+    at.checkbox(key="absence_report_checkbox").check().run()
+    at.button(key="apply_generate_button").click().run()
+    assert not at.exception
+    committed = at.session_state["committed"]
+    assert committed["send_absence_report"] is True
+    assert committed["email_template_version"] == 2
+    assert at.session_state["metrics"]["api_calls"] == 4
+    first_snapshot = None
+    with zipfile.ZipFile(io.BytesIO(at.session_state["zip_bytes"])) as archive:
+        first_snapshot = archive.read("snapshot.json")
+        decoded = json.loads(first_snapshot)
+        assert decoded["send_absence_report"] is True
+        assert decoded["accepted"]["send_absence_report"] is True
+        assert decoded["accepted"]["email_template_version"] == 2
+
+    at.button(key="load_demo_v2_button").click().run()
+    assert at.session_state["editing"]["send_absence_report"] is True
+    at.button(key="apply_generate_button").click().run()
+    assert not at.exception
+    assert at.session_state["metrics"]["api_calls"] == 0
+    assert at.session_state["committed"]["send_absence_report"] is True
+    with zipfile.ZipFile(io.BytesIO(at.session_state["zip_bytes"])) as archive:
+        saved_again = archive.read("snapshot.json")
+
+    for content in (first_snapshot, saved_again):
+        restored = AppTest.from_file(str(APP), default_timeout=120).run()
+        restored.file_uploader(key="snapshot_uploader").upload("snapshot.json", content, "application/json")
+        restored.button(key="snapshot_restore_button").click().run()
+        assert not restored.exception
+        assert restored.session_state["editing"]["send_absence_report"] is True
+        assert restored.session_state["committed"]["send_absence_report"] is True
+        assert restored.checkbox(key="absence_report_checkbox").value is True
+
+
+def test_apptest_legacy_template_plus_absence_option_is_rejected(at):
+    with zipfile.ZipFile(io.BytesIO(generate_v1(at))) as archive:
+        snapshot = json.loads(archive.read("snapshot.json"))
+    snapshot["send_absence_report"] = True
+    snapshot["accepted"]["email_template_version"] = 1
+    snapshot["accepted"]["send_absence_report"] = True
+    restored = AppTest.from_file(str(APP), default_timeout=120).run()
+    restored.file_uploader(key="snapshot_uploader").upload(
+        "snapshot.json", json.dumps(snapshot, ensure_ascii=False).encode("utf-8"), "application/json"
+    )
+    restored.button(key="snapshot_restore_button").click().run()
+    assert any("旧メールテンプレート版では開催報告" in item.value for item in restored.error)
+    assert restored.session_state["committed"] is None
