@@ -16,6 +16,30 @@ BADGE_MODULE = PROVIDED_DIR / "badge_render.py"
 BADGE_SPEC = PROVIDED_DIR / "badge" / "badge_spec.json"
 BADGE_TEMPLATE = BASE_DIR / "templates" / "badges.html"
 
+_DEPT_BOX = {
+    "top_from_fold_mm": 24,
+    "height_mm": 8,
+    "max_pt": 13.5,
+    "min_pt": 7.5,
+    "max_lines": 2,
+    "color": "#666666",
+    "bold": False,
+}
+
+PX_TO_MM = 25.4 / 96
+
+
+def _build_dept_title(clean: dict[str, str]) -> str:
+    dept = clean.get("部署", "")
+    title_val = clean.get("役職", "")
+    if dept and title_val:
+        return f"{dept}　{title_val}"
+    if dept:
+        return dept
+    if title_val:
+        return title_val
+    return ""
+
 
 def render_badges(
     rows: Sequence[Mapping[str, object]],
@@ -34,8 +58,10 @@ def render_badges(
         return {"content": b"", "extension": ".pdf", "warnings": [], "pages": 0}
     try:
         module = _load_provided_renderer()
-        renderer = module.BadgeRenderer(module.load_spec(BADGE_SPEC))
-    except (Exception, SystemExit) as exc:  # 同梱moduleはReportLab欠落時にSystemExitする
+        spec = module.load_spec(BADGE_SPEC)
+        spec["dept"] = _DEPT_BOX
+        renderer = _DeptBadgeRenderer(spec)
+    except (Exception, SystemExit) as exc:
         return _render_badges_html(rows, f"PDFを利用できないためHTMLで出力: {exc}", title=title)
     prepared = [
         {key: "" if value is None else str(value).strip() for key, value in row.items()}
@@ -63,6 +89,61 @@ def _load_provided_renderer():
     return module
 
 
+class _DeptBadgeRenderer:
+    """部署・役職を名前直上に追加描画するアダプター。提供レンダラーは変更しない。"""
+
+    def __init__(self, spec: dict):
+        module = _load_provided_renderer()
+        spec["dept"] = _DEPT_BOX
+        self._base = module.BadgeRenderer(spec)
+        self.spec = spec
+        self.warnings = self._base.warnings
+        self.font_r = self._base.font_r
+        self.font_b = self._base.font_b
+        self.font_family = self._base.font_family
+        self.fitter = self._base.fitter
+
+    def badge_fields(self, row: dict) -> dict:
+        fields = self._base.badge_fields(row)
+        clean = {k: (v or "").strip() for k, v in row.items()}
+        fields["dept_title"] = _build_dept_title(clean)
+        return fields
+
+    def draw_face(self, c, f: dict) -> None:
+        self._base.draw_face(c, f)
+        dept_title = f.get("dept_title", "")
+        if not dept_title:
+            return
+        self._base._draw_text_box(
+            c, f["id"], dept_title, self.spec["dept"],
+            self.font_r,
+            self._base.MM * self.spec["fold"]["face_width_mm"],
+            self._base.MM * self.spec["fold"]["face_height_mm"],
+        )
+
+    def draw_cell(self, c, x: float, y: float, f: dict | None) -> None:
+        self._base.draw_cell(c, x, y, f)
+
+    def render(self, rows: list[dict], out_path: Path, title: str) -> int:
+        fields = [self.badge_fields(r) for r in rows]
+        return self._base.render(rows, out_path, title)
+
+    def _check_glyphs(self, fid: str, text: str, font: str) -> None:
+        self._base._check_glyphs(fid, text, font)
+
+
+def _build_dept_title_from_clean(clean: dict[str, str]) -> str:
+    dept = clean.get("部署", "")
+    title_val = clean.get("役職", "")
+    if dept and title_val:
+        return f"{dept}　{title_val}"
+    if dept:
+        return dept
+    if title_val:
+        return title_val
+    return ""
+
+
 def _clean_rows(rows: Sequence[Mapping[str, object]], spec: dict) -> list[dict[str, str]]:
     fields: list[dict[str, str]] = []
     for row in rows:
@@ -76,22 +157,12 @@ def _clean_rows(rows: Sequence[Mapping[str, object]], spec: dict) -> list[dict[s
             template = type_spec["line1_with_title"]
         if badge_type == "登壇者席用" and not clean.get("役職"):
             template = type_spec["line1_without_title"]
-        dept = clean.get("部署", "")
-        title_val = clean.get("役職", "")
-        if dept and title_val:
-            dept_title = f"{dept}　{title_val}"
-        elif dept:
-            dept_title = dept
-        elif title_val:
-            dept_title = title_val
-        else:
-            dept_title = ""
         fields.append({
             "id": clean.get("参加者ID", ""),
             "type": badge_type,
             "line1": template.format(**clean),
             "line2": type_spec["line2"].format(**clean),
-            "dept_title": dept_title,
+            "dept_title": _build_dept_title_from_clean(clean),
         })
     order = {name: index for index, name in enumerate(spec["output_order"])}
     return sorted(fields, key=lambda field: (order.get(field["type"], 99), field["id"]))
@@ -187,9 +258,19 @@ def _html_face(field: dict[str, str], spec: dict, warnings: list[str]) -> str:
     dept_html = ""
     dept_title = field.get("dept_title", "")
     if dept_title:
-        px_to_mm = 25.4 / 96
-        dept_top = spec["fold"]["face_height_mm"] - spec["line2"]["top_from_fold_mm"] - 6 * px_to_mm
-        dept_html = f'<div class="dept-title" style="--dept-top:{dept_top}mm">{escape(dept_title)}</div>'
+        dept_box = _DEPT_BOX
+        dept_lines, dept_size, dept_overflow = _html_lines(dept_title, dept_box, spec)
+        if dept_overflow:
+            warnings.append(f"{field['id']}: 「{dept_title}」が下限{dept_box['min_pt']}ptの2行でも枠に収まりません")
+        dept_body = "<br>".join(escape(line) for line in dept_lines)
+        dept_html = (
+            f'<div class="dept-title" style="'
+            f'--dept-top:{dept_box["top_from_fold_mm"]}mm;'
+            f'--dept-height:{dept_box["height_mm"]}mm;'
+            f'--dept-size:{dept_size:g}pt;'
+            f'--dept-color:{dept_box["color"]}'
+            f'">{dept_body}</div>'
+        )
     face_html = '<div class="band"></div>' + label_html + dept_html + "".join(face)
     return f'<div class="face" style="{style}">{face_html}</div><div class="face upper" style="{style}">{face_html}</div>'
 

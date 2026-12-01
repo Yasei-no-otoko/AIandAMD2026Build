@@ -214,6 +214,7 @@ class BadgeSpec:
     source_badge_type: str
     matches_source_type: bool
     label: str | None = None
+    dept_title: str = ""
 
 
 @dataclass(frozen=True)

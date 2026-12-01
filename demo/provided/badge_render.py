@@ -222,22 +222,11 @@ class BadgeRenderer:
             template = t["line1_with_title"]
         if badge_type == "登壇者席用" and not clean.get("役職"):
             template = t["line1_without_title"]
-        dept = clean.get("部署", "")
-        title = clean.get("役職", "")
-        if dept and title:
-            dept_title = f"{dept}　{title}"
-        elif dept:
-            dept_title = dept
-        elif title:
-            dept_title = title
-        else:
-            dept_title = ""
         return {
             "id": clean.get("参加者ID", ""),
             "type": badge_type,
             "line1": template.format(**clean),
             "line2": t["line2"].format(**clean),
-            "dept_title": dept_title,
         }
 
     def _check_glyphs(self, fid: str, text: str, font: str) -> None:
@@ -284,14 +273,6 @@ class BadgeRenderer:
             c.setFont(self.font_b, size)
             c.setFillColor(HexColor(t["label_color"]))
             c.drawCentredString(face_w / 2, band_top - band_h / 2 - size * 0.35, t["label"])
-        # 部署・役職（名前の直上6px、中央寄せ）
-        dept_title = f.get("dept_title", "")
-        if dept_title:
-            dept_size = 13.5
-            c.setFont(self.font_r, dept_size)
-            c.setFillColor(HexColor("#666666"))
-            line2_top = face_h - mm(spec["line2"]["top_from_fold_mm"])
-            c.drawCentredString(face_w / 2, line2_top + mm(6 * 25.4 / 96), dept_title)
         self._draw_text_box(c, f["id"], f["line1"], spec["line1"], self.font_b if spec["line1"]["bold"] else self.font_r, face_w, face_h)
         self._draw_text_box(c, f["id"], f["line2"], spec["line2"], self.font_b if spec["line2"]["bold"] else self.font_r, face_w, face_h)
 

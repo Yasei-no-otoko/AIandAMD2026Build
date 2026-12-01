@@ -225,3 +225,34 @@ def test_badge_lines_preserve_person_text_and_use_type_mapping(v1):
         assert spec.line2 == next(p.name for p in managers if p.participant_id == spec.participant_id)
         assert "部長" in spec.line1
         assert "　" in spec.line1
+
+
+def test_dept_title_in_badge_spec_and_output_record(v1):
+    event = event_on(10)
+    specs = build_badge_specs(event, (), v1, BADGE_SPEC)
+    for spec in specs.values():
+        assert hasattr(spec, "dept_title")
+        participant = next(p for p in v1 if p.participant_id == spec.participant_id)
+        dept = participant.department.strip()
+        title = participant.title.strip()
+        expected = ""
+        if dept and title:
+            expected = f"{dept}　{title}"
+        elif dept:
+            expected = dept
+        elif title:
+            expected = title
+        assert spec.dept_title == expected, f"{spec.participant_id}: {spec.dept_title!r} != {expected!r}"
+
+
+def test_dept_title_change_triggers_badge_diff(v1):
+    from dataclasses import replace
+    event = event_on(10)
+    participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner")
+    changed = replace(participant, department="新部署", updated_at="2099-01-01 00:00")
+    before = build_output_records(event, (), (participant,), BADGE_SPEC)
+    after = build_output_records(event, (), (changed,), BADGE_SPEC)
+    changes = diff_outputs(before, after).for_kind(before, after, "badge")
+    assert len(changes.updated) == 1
+    badge_keys = {key for key in before if before[key].kind == "badge"}
+    assert set(changes.updated) == badge_keys
