@@ -129,10 +129,6 @@ def import_roster(source: str | Path | bytes | TextIO) -> ImportResult:
             ))
 
     ids = [p.participant_id for p in participants if p.participant_id]
-    row_number_by_id = {
-        participant.participant_id: row_number
-        for row_number, participant in enumerate(participants, start=2)
-    }
     duplicate_ids = sorted(participant_id for participant_id, count in Counter(ids).items() if count > 1)
     for participant_id in duplicate_ids:
         affected = tuple(p.participant_id for p in participants if p.participant_id == participant_id)
@@ -151,9 +147,11 @@ def import_roster(source: str | Path | bytes | TextIO) -> ImportResult:
         ))
     duplicate_groups = find_duplicate_people(participants)
     for group in duplicate_groups:
+        group_values = (group.company_name, group.name, group.email)
         affected_rows = tuple(
-            row_number_by_id[participant_id]
-            for participant_id in group.participant_ids if participant_id in row_number_by_id
+            row_number
+            for row_number, participant in enumerate(participants, start=2)
+            if (participant.company_name, participant.name, participant.email.strip()) == group_values
         )
         issues.append(ValidationIssue(
             "possible_duplicate_person",

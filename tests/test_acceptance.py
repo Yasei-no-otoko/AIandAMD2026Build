@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from dataclasses import replace
 from datetime import datetime
@@ -260,6 +261,23 @@ def test_a3_supplemental_delete_email_and_confirmed_name_changes():
     mail_changes = changes.for_kind(before, after, "mail")
     assert any("T0001" in key for key in mail_changes.revoked)
     assert all(key in before and before[key].kind == "mail" for key in mail_changes.revoked)
+
+
+def test_b_duplicate_id_does_not_reassign_duplicate_group_rows():
+    result = import_roster(io.StringIO(
+        "参加者ID,会社名,部署,役職,氏名,氏名カナ,メールアドレス,参加区分,名札種別,出欠,提出状況,更新日時,備考\n"
+        "DUP01,検証用会社株式会社,開発部,,重複 太郎,ジュウフク タロウ,same@example.com,社員,社員用,出席,提出済,2027-02-01 09:00,\n"
+        "DUP02,検証用会社株式会社,開発部,,重複 太郎,ジュウフク タロウ,same@example.com,社員,社員用,出席,提出済,2027-02-01 09:00,\n"
+        "DUP01,検証用会社株式会社,開発部,,別人 花子,ベツジン ハナコ,other@example.com,社員,社員用,出席,提出済,2027-02-01 09:00,\n"
+    ))
+    duplicate_id_issue = next(issue for issue in result.issues if issue.code == "duplicate_participant_id")
+    assert duplicate_id_issue.row_numbers == (2, 4)
+
+    duplicate_group_issue = next(issue for issue in result.issues if issue.code == "possible_duplicate_person")
+    assert duplicate_group_issue.participant_ids == ("DUP01", "DUP02")
+    assert duplicate_group_issue.row_numbers == (2, 3)
+    assert "CSV行 2, 3" in duplicate_group_issue.message
+    assert "CSV行 4, 3" not in duplicate_group_issue.message
 
 
 def test_b_timestamp_only_change_does_not_change_outputs(v1):
