@@ -76,11 +76,22 @@ def _clean_rows(rows: Sequence[Mapping[str, object]], spec: dict) -> list[dict[s
             template = type_spec["line1_with_title"]
         if badge_type == "登壇者席用" and not clean.get("役職"):
             template = type_spec["line1_without_title"]
+        dept = clean.get("部署", "")
+        title_val = clean.get("役職", "")
+        if dept and title_val:
+            dept_title = f"{dept}　{title_val}"
+        elif dept:
+            dept_title = dept
+        elif title_val:
+            dept_title = title_val
+        else:
+            dept_title = ""
         fields.append({
             "id": clean.get("参加者ID", ""),
             "type": badge_type,
             "line1": template.format(**clean),
             "line2": type_spec["line2"].format(**clean),
+            "dept_title": dept_title,
         })
     order = {name: index for index, name in enumerate(spec["output_order"])}
     return sorted(fields, key=lambda field: (order.get(field["type"], 99), field["id"]))
@@ -173,7 +184,13 @@ def _html_face(field: dict[str, str], spec: dict, warnings: list[str]) -> str:
         body = "<br>".join(escape(line) for line in lines)
         face.append(f'<div class="{key}" style="--top:{box["top_from_fold_mm"]}mm;--box-height:{box["height_mm"]}mm;--font-size:{size:g}pt;--text-color:{box["color"]};--line-height:{spec["line_spacing"]};font-weight:{700 if box["bold"] else 400}">{body}</div>')
     label_html = f'<div class="label">{escape(label)}</div>' if label else ""
-    face_html = '<div class="band"></div>' + label_html + "".join(face)
+    dept_html = ""
+    dept_title = field.get("dept_title", "")
+    if dept_title:
+        px_to_mm = 25.4 / 96
+        dept_top = spec["fold"]["face_height_mm"] - spec["line2"]["top_from_fold_mm"] - 6 * px_to_mm
+        dept_html = f'<div class="dept-title" style="--dept-top:{dept_top}mm">{escape(dept_title)}</div>'
+    face_html = '<div class="band"></div>' + label_html + dept_html + "".join(face)
     return f'<div class="face" style="{style}">{face_html}</div><div class="face upper" style="{style}">{face_html}</div>'
 
 
