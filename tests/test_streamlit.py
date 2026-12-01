@@ -13,7 +13,7 @@ from streamlit.testing.v1 import AppTest
 
 import app
 import llm
-from schemas import Audience, MailType
+from schemas import RSVP, Audience, MailType
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app.py"
@@ -128,24 +128,91 @@ def metric_values(at: AppTest) -> dict[str, str]:
     return {metric.label: metric.value for metric in at.metric}
 
 
-def test_apptest_unknown_audience_is_retained_and_generation_stopped(at):
-    rows = list(csv.DictReader(io.StringIO(ROSTER_V1.read_text(encoding="utf-8-sig"))))
-    rows[0]["参加区分"] = "顧問"
+def roster_rows() -> list[dict[str, str]]:
+    return list(csv.DictReader(io.StringIO(ROSTER_V1.read_text(encoding="utf-8-sig"))))
+
+
+def roster_csv(rows: list[dict[str, str]]) -> bytes:
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)
+    return output.getvalue().encode("utf-8")
 
-    at.file_uploader(key="roster_csv_uploader").upload("unknown_audience.csv", output.getvalue().encode("utf-8"), "text/csv")
+
+def upload_roster(at: AppTest, rows: list[dict[str, str]], name: str = "roster.csv") -> None:
+    at.file_uploader(key="roster_csv_uploader").upload(name, roster_csv(rows), "text/csv")
     at.button(key="load_uploaded_inputs_button").click().run()
     assert not at.exception
-    assert at.session_state["editing"]["participants"][0].audience is None
-    assert any("参加区分が未入力または不明" in error.value for error in at.error)
+
+
+@pytest.mark.parametrize(("column", "value", "field_name", "label"), [
+    ("参加区分", "顧問", "audience", "参加区分"),
+    ("出欠", "保留", "rsvp", "出欠"),
+    ("提出状況", "確認中", "submission_status", "提出状況"),
+])
+def test_apptest_unknown_value_is_retained_and_generation_stopped(at, column, value, field_name, label):
+    rows = roster_rows()
+    rows[0][column] = value
+    upload_roster(at, rows, "unknown_value.csv")
+    assert getattr(at.session_state["editing"]["participants"][0], field_name) is None
+    assert any(label in error.value for error in at.error)
 
     at.button(key="apply_generate_button").click().run()
     assert not at.exception
     assert at.session_state["committed"] is None
-    assert any("不明な参加区分" in error.value for error in at.error)
+    assert at.session_state["zip_bytes"] is None
+    assert any(label in error.value for error in at.error)
+
+
+def test_apptest_as_of_caption_follows_input_in_same_run(at):
+    load_v1(at)
+    at.date_input(key="as_of_date_input").set_value(date(2027, 2, 10)).run()
+    assert not at.exception
+    assert any("編集中の基準日時: 2027-02-10" in caption.value for caption in at.caption)
+    assert not any("編集中の基準日時: 2027-02-04" in caption.value for caption in at.caption)
+
+
+def unanswered_attendance_check_ids(committed: dict) -> list[str]:
+    ids = sorted({
+        draft.recipient.participant_id for draft in committed["drafts"].values()
+        if draft.recipient.mail_type == MailType.ATTENDANCE_CHECK
+        and draft.recipient.address_status == "confirmed"
+    })
+    participants = {p.participant_id: p for p in committed["participants"]}
+    return [pid for pid in ids
+            if participants[pid].rsvp == RSVP.UNKNOWN and not participants[pid].excluded]
+
+
+@pytest.mark.parametrize("pick", ["first", "last"])
+def test_apptest_one_unanswered_to_attending_adds_one_badge_without_inference(at, pick):
+    generate_v1(at)
+    v1 = at.session_state["committed"]
+    candidates = unanswered_attendance_check_ids(v1)
+    assert candidates
+    target = candidates[0] if pick == "first" else candidates[-1]
+
+    rows = roster_rows()
+    changed = [row for row in rows if row["参加者ID"] == target]
+    assert len(changed) == 1 and changed[0]["出欠"] == "未回答"
+    changed[0]["出欠"] = "出席"
+    upload_roster(at, rows, "one_row_change.csv")
+    assert metric_values(at)["未確定の業務変更"] == "1"
+    assert any("未確定の名札差分（新規 / 更新 / 失効）: 1 / 0 / 0" in caption.value for caption in at.caption)
+
+    at.button(key="apply_generate_button").click().run()
+    assert not at.exception
+    current = at.session_state["committed"]
+    previous = at.session_state["previous_committed"]
+    assert current["version"] == 2
+    assert at.session_state["metrics"]["api_calls"] == 0
+    assert app.badge_change_counts(current["changes"], current["records"], previous["records"]) == (1, 0, 0)
+    revoked = list(current["changes"].revoked)
+    assert revoked and all(target in key for key in revoked)
+    assert any(target in key and MailType.ATTENDANCE_CHECK.value in key for key in revoked)
+
+    with zipfile.ZipFile(io.BytesIO(at.session_state["zip_bytes"])) as archive:
+        assert json.loads(archive.read("snapshot.json"))["version"] == 2
 
 
 def test_apptest_invalid_json_preserves_previous_version_and_zip(at, model_mode):
@@ -208,7 +275,9 @@ def test_apptest_four_audience_previews_have_distinct_ids_and_stay_out_of_zip(at
     assert len(preview_expanders) == 4
     assert {expander.label.split("／", 1)[0] for expander in preview_expanders} == set(app.AUDIENCE_LABELS.values())
 
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+    # プレビュー表示後に実際にダウンロードされるZIPを読み直す。
+    assert at.session_state["zip_bytes"] == archive_bytes
+    with zipfile.ZipFile(io.BytesIO(at.session_state["zip_bytes"])) as archive:
         for name in archive.namelist():
             if name.endswith((".csv", ".json")):
                 text = archive.read(name).decode("utf-8-sig")
