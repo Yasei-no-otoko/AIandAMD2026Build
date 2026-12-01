@@ -60,7 +60,8 @@ def render_badges(
         module = _load_provided_renderer()
         spec = module.load_spec(BADGE_SPEC)
         spec["dept"] = _DEPT_BOX
-        renderer = _DeptBadgeRenderer(spec)
+        base = module.BadgeRenderer(spec)
+        renderer = _DeptBadgeRenderer(base, spec)
     except (Exception, SystemExit) as exc:
         return _render_badges_html(rows, f"PDFを利用できないためHTMLで出力: {exc}", title=title)
     prepared = [
@@ -92,16 +93,13 @@ def _load_provided_renderer():
 class _DeptBadgeRenderer:
     """部署・役職を名前直上に追加描画するアダプター。提供レンダラーは変更しない。"""
 
-    def __init__(self, spec: dict):
-        module = _load_provided_renderer()
-        spec["dept"] = _DEPT_BOX
-        self._base = module.BadgeRenderer(spec)
+    def __init__(self, base, spec: dict):
+        self._base = base
         self.spec = spec
-        self.warnings = self._base.warnings
-        self.font_r = self._base.font_r
-        self.font_b = self._base.font_b
-        self.font_family = self._base.font_family
-        self.fitter = self._base.fitter
+
+    @property
+    def warnings(self) -> list[str]:
+        return self._base.warnings
 
     def badge_fields(self, row: dict) -> dict:
         fields = self._base.badge_fields(row)
@@ -114,22 +112,84 @@ class _DeptBadgeRenderer:
         dept_title = f.get("dept_title", "")
         if not dept_title:
             return
+        MM = 72.0 / 25.4
         self._base._draw_text_box(
             c, f["id"], dept_title, self.spec["dept"],
-            self.font_r,
-            self._base.MM * self.spec["fold"]["face_width_mm"],
-            self._base.MM * self.spec["fold"]["face_height_mm"],
+            self._base.font_r,
+            MM * self.spec["fold"]["face_width_mm"],
+            MM * self.spec["fold"]["face_height_mm"],
         )
 
     def draw_cell(self, c, x: float, y: float, f: dict | None) -> None:
-        self._base.draw_cell(c, x, y, f)
+        spec = self.spec
+        MM = 72.0 / 25.4
+        w = MM * spec["grid"]["cell_width_mm"]
+        h = MM * spec["grid"]["cell_height_mm"]
+        fold_y = y + MM * spec["fold"]["position_from_cell_bottom_mm"]
+        if f is not None:
+            c.saveState()
+            c.translate(x, y)
+            self.draw_face(c, f)
+            c.restoreState()
+            c.saveState()
+            c.translate(x + w, y + h)
+            c.rotate(180)
+            self.draw_face(c, f)
+            c.restoreState()
+        cut = spec["cut_line"]
+        from reportlab.lib.colors import HexColor
+        c.setStrokeColor(HexColor(cut["color"]))
+        c.setLineWidth(cut["width_pt"])
+        c.setDash()
+        c.rect(x, y, w, h, stroke=1, fill=0)
+        line = spec["fold"]["line"]
+        c.setStrokeColor(HexColor(line["color"]))
+        c.setLineWidth(line["width_pt"])
+        c.setDash([MM * v for v in line["dash_mm"]])
+        c.line(x, fold_y, x + w, fold_y)
+        c.setDash()
 
     def render(self, rows: list[dict], out_path: Path, title: str) -> int:
+        spec = self.spec
         fields = [self.badge_fields(r) for r in rows]
-        return self._base.render(rows, out_path, title)
-
-    def _check_glyphs(self, fid: str, text: str, font: str) -> None:
-        self._base._check_glyphs(fid, text, font)
+        order = {t: i for i, t in enumerate(spec["output_order"])}
+        fields.sort(key=lambda f: (order.get(f["type"], 99), f["id"]))
+        groups: list[list[dict]] = []
+        for f in fields:
+            if spec["new_page_per_type"] and groups and groups[-1][0]["type"] == f["type"]:
+                groups[-1].append(f)
+            elif spec["new_page_per_type"] or not groups:
+                groups.append([f])
+            else:
+                groups[-1].append(f)
+        from reportlab.pdfgen import canvas as rl_canvas
+        MM = 72.0 / 25.4
+        pw = MM * spec["paper"]["width_mm"]
+        ph = MM * spec["paper"]["height_mm"]
+        cw = MM * spec["grid"]["cell_width_mm"]
+        ch = MM * spec["grid"]["cell_height_mm"]
+        cols, rws = spec["grid"]["cols"], spec["grid"]["rows"]
+        per_page = cols * rws
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        c = rl_canvas.Canvas(str(out_path), pagesize=(pw, ph))
+        c.setTitle(title)
+        try:
+            c.setViewerPreference("PrintScaling", "None")
+        except Exception:
+            pass
+        pages = 0
+        for group in groups:
+            for start in range(0, len(group), per_page):
+                chunk = group[start:start + per_page]
+                for k in range(per_page):
+                    col, row = k % cols, k // cols
+                    x = col * cw
+                    y = ph - (row + 1) * ch
+                    self.draw_cell(c, x, y, chunk[k] if k < len(chunk) else None)
+                c.showPage()
+                pages += 1
+        c.save()
+        return pages
 
 
 def _build_dept_title_from_clean(clean: dict[str, str]) -> str:
