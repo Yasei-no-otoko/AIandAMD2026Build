@@ -871,16 +871,10 @@ def load_inputs_from_current_roster(event_source: bytes) -> None:
     st.session_state.candidate = None
 
 
-def main() -> None:
-    load_dotenv()
-    st.set_page_config(page_title="パートナー会 事務局アシスタント", layout="wide")
-    init_state()
-    st.title("パートナー会 事務局アシスタント")
-    st.caption("下書き作成と印刷準備のみ。実送信・提供原本の上書きは行いません。")
-    sidebar()
+def render_summary() -> None:
+    """入力タブで反映した基準日時・名簿編集を、同じ実行内の概要表示に使う。"""
     data = st.session_state.editing
     committed = st.session_state.committed
-    st.markdown("**操作の順序:** ① 取込 → ② 入力と業務確認 → ③ 一括生成・確定／下書き・台紙確認 → ④ 差分・失効確認 → ⑤ 確定版ZIP")
     if data:
         if committed:
             badge_count = sum(record.kind == "badge" for record in committed["records"].values())
@@ -907,6 +901,18 @@ def main() -> None:
             accepted_previous = st.session_state.previous_committed
             accepted_counts = badge_change_counts(committed["changes"], committed["records"], accepted_previous["records"] if accepted_previous else {})
             st.caption(f"確定済み v{committed['version']} の名札実績（新規 / 更新 / 失効）: {accepted_counts[0]} / {accepted_counts[1]} / {accepted_counts[2]}")
+
+
+def main() -> None:
+    load_dotenv()
+    st.set_page_config(page_title="パートナー会 事務局アシスタント", layout="wide")
+    init_state()
+    st.title("パートナー会 事務局アシスタント")
+    st.caption("下書き作成と印刷準備のみ。実送信・提供原本の上書きは行いません。")
+    sidebar()
+    st.markdown("**操作の順序:** ① 取込 → ② 入力と業務確認 → ③ 一括生成・確定／下書き・台紙確認 → ④ 差分・失効確認 → ⑤ 確定版ZIP")
+    # 概要はタブより上に表示するが、中身は input_tab() が入力値を反映した後に描画する。
+    summary = st.container()
     tab_input, tab_mail, tab_badge, tab_output = st.tabs([
         "①② 取込・確認", "③ メール下書き", "③ 名札・席札", "③④⑤ 生成・差分・ZIP",
     ])
@@ -918,6 +924,8 @@ def main() -> None:
         badge_tab()
     with tab_output:
         output_tab()
+    with summary:
+        render_summary()
 
 
 if __name__ == "__main__":
