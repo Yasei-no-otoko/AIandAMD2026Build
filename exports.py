@@ -55,6 +55,27 @@ def _part_text(part: Any, field: str) -> str:
     return value.strip()
 
 
+def _without_honorific(value: str | None) -> str:
+    name = (value or "").strip()
+    while name.endswith(("様", "御中")):
+        name = name[:-2 if name.endswith("御中") else -1].rstrip()
+    return name
+
+
+def _recipient_lines(recipient: Recipient) -> list[str]:
+    """会社宛と個人宛を分け、入力由来の敬称や外側の空白を重ねない。"""
+    name = _without_honorific(recipient.name)
+    company = _without_honorific(recipient.company_name)
+    if recipient.participant_id:
+        return [line for line in (company, f"{name} 様" if name else "") if line]
+    if not company:
+        company = name
+        name = ""
+    if name and name != company:
+        return [f"{company} 御中" if company else "", f"{name} 様"]
+    return [f"{company} 御中" if company else ""]
+
+
 def build_drafts(
     event: Event,
     recipients: Iterable[Recipient],
@@ -94,10 +115,7 @@ def build_drafts(
         body = template.render(
             **event_context,
             mail_type=mail_type.value,
-            recipient_name=recipient.name,
-            participant_company_name=(
-                recipient.company_name if recipient.participant_id and recipient.company_name else ""
-            ),
+            recipient_lines=_recipient_lines(recipient),
             opening=opening,
             closing=closing,
         )
@@ -180,8 +198,10 @@ def _draft_metadata(
     )
     if attachments is None:
         attachments = _mapping_value(
-            event, ("attachment_names", "required_attachments", "必要添付"), ()
+            event, ("attachment_names", "required_attachments", "必要添付")
         )
+        if attachments is None:
+            attachments = getattr(event, "attachment_names", ())
     source = _mapping_value(
         manifest, ("draft_source", "generation_source", "生成元")
     )
@@ -207,6 +227,13 @@ def _draft_rows(
         draft = drafts[key]
         recipient = draft.recipient
         attachments, source = _draft_metadata(draft, snapshot, manifest)
+        if isinstance(attachments, str) or attachments is None:
+            attachments = (attachments,) if attachments else ()
+        unprovided_attachments = () if draft.mail_type == MailType.THANKS else tuple(
+            str(name) if str(name).endswith("（実ファイル未提供）")
+            else f"{name}（実ファイル未提供）"
+            for name in attachments
+        )
         rows.append([
             key,
             recipient.audience.value if recipient.audience else "company",
@@ -217,7 +244,7 @@ def _draft_rows(
             draft.subject,
             draft.body,
             draft.status,
-            attachments,
+            unprovided_attachments,
             source,
         ])
     return rows
@@ -245,7 +272,11 @@ def render_exports(
     files: dict[str, bytes] = {}
     rows = _draft_rows(current_drafts, snapshot, manifest)
     files["drafts_current.csv"] = _csv_bytes(_DRAFT_CSV_HEADER, rows)
-    changed_rows = _draft_rows(changed_drafts, snapshot, manifest)
+    # 差分は必ず現行版の部分集合にし、復元時の古い候補を出力しない。
+    changed = {
+        key: draft for key, draft in changed_drafts.items() if key in current_drafts
+    }
+    changed_rows = _draft_rows(changed, snapshot, manifest)
     files["drafts_changed.csv"] = _csv_bytes(_DRAFT_CSV_HEADER, changed_rows)
 
     omissions = list(_mapping_value(manifest, ("omissions",), ()))
@@ -267,14 +298,15 @@ def render_exports(
         if warnings:
             badge_warnings[label] = warnings
 
-    revoked_ids = sorted(set(revoked))
+    # 現行版にあるIDを失効扱いにせず、重複も監査件数も一意にする。
+    revoked_ids = sorted(set(revoked) - current_drafts.keys())
     files["revoked.csv"] = _csv_bytes(("失効ID",), ((key,) for key in revoked_ids))
     files["snapshot.json"] = _json_bytes(snapshot)
     files["metrics.json"] = _json_bytes(metrics)
     counts = dict(_mapping_value(manifest, ("counts",), {}))
     counts.update({
         "drafts_current": len(current_drafts),
-        "drafts_changed": len(changed_drafts),
+        "drafts_changed": len(changed),
         "revoked": len(revoked_ids),
     })
     output_manifest.update({
