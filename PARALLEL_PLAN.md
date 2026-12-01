@@ -64,10 +64,10 @@ opencode
 
 Windowsでは `py -3.11 -m venv .venv` と `.venv\Scripts\python.exe` を使う。OpenCodeには各自の認証済みセッションを使い、CLIのバージョンとモデル一覧を確認する。OpenCode 2.4.3で非対話実行する場合は、担当worktreeから `opencode run --model '<provider/model>' --title '<担当名>' '<指示>'` を実行する。共有残高を使う場合は、開始時に各担当の利用目安と実演分を確保し、測定用の有償実推論はCが集約する。アプリの実演はKimi K3.1 Proを指定する。[Git worktree](https://git-scm.com/docs/git-worktree) · [OpenCode CLI](https://opencode.ai/docs/cli/commands/) · [ai&連携](https://docs.aiand.com/integrations/opencode/)
 
-各担当のOpenCodeに、次の共通指示と自分の担当行を貼る。
+各担当のOpenCodeで [supervise-aiand-opencode スキル](.opencode/skills/supervise-aiand-opencode/SKILL.md) を使い、次の共通指示と自分の担当行を貼る。
 
 ```text
-PARALLEL_PLAN.md と、担当行が参照する PLAN.md / SPEC.md の関連箇所を読んでください。
+supervise-aiand-opencode スキル、PARALLEL_PLAN.md、担当行が参照する PLAN.md / SPEC.md の関連箇所を読んでください。
 担当は「<担当とブランチ>」。表にある自分のファイルを実際に編集し、合格条件をテストしてください。
 提供原本・共通型・別担当ファイルは読み取り専用です。境界変更が必要な場合はAに提案してください。
 テストはダミー入力・モックで行い、課金APIによる実演は担当Cがまとめます。
