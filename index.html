@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local Concierge</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#12141c;--mute:#6b7280;--line:#e6e8ef;--brand:#6d4aff;--brand2:#00c2a8;--warn:#f59e0b;--bad:#ef4444;--ok:#10b981;--r:16px}
+@media(prefers-color-scheme:dark){:root{--bg:#0d0f16;--card:#161925;--ink:#eef0f6;--mute:#9aa1b2;--line:#262a3a}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 system-ui,"Hiragino Sans","BIZ UDPGothic","Yu Gothic",sans-serif;background:var(--bg);color:var(--ink)}
+.app{display:grid;grid-template-columns:230px 1fr;min-height:100vh}
+aside{padding:20px 14px;border-right:1px solid var(--line);background:var(--card);position:sticky;top:0;height:100vh}
+.logo{display:flex;gap:10px;align-items:center;font-weight:700;font-size:16px;margin:0 8px 24px}
+.logo i{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--brand),var(--brand2));display:block}
+nav button{all:unset;display:flex;gap:10px;align-items:center;width:100%;padding:10px 12px;border-radius:10px;cursor:pointer;color:var(--mute);font-weight:500;margin-bottom:2px}
+nav button:hover{background:var(--bg)}nav button.on{background:linear-gradient(90deg,rgba(109,74,255,.14),rgba(0,194,168,.08));color:var(--ink);font-weight:600}
+nav b{width:22px;height:22px;border-radius:7px;background:var(--bg);display:grid;place-items:center;font-size:12px}
+nav .on b{background:var(--brand);color:#fff}
+.priv{position:absolute;left:14px;right:14px;bottom:18px;padding:12px;border-radius:12px;background:rgba(16,185,129,.1);color:var(--ok);font-size:12px;line-height:1.5}
+main{padding:28px 34px;max-width:1200px;width:100%}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+h1{margin:0;font-size:24px;letter-spacing:-.01em}h1+p{margin:2px 0 0;color:var(--mute)}
+.btn{border:0;border-radius:12px;padding:10px 16px;font-weight:600;cursor:pointer;font-size:14px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn.p{background:linear-gradient(135deg,var(--brand),#8f6dff);color:#fff;border:0;box-shadow:0 6px 18px rgba(109,74,255,.35)}
+.btn:hover{filter:brightness(1.06)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.kpi small{color:var(--mute)}.kpi div{font-size:30px;font-weight:700;letter-spacing:-.02em}
+.row{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center}
+input,select{padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit}
+table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--mute);font-weight:500;font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:9px 10px;border-bottom:1px solid var(--line)}tr:last-child td{border:0}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600}
+.t-ok{background:rgba(16,185,129,.14);color:var(--ok)}.t-no{background:rgba(239,68,68,.14);color:var(--bad)}.t-wait{background:rgba(245,158,11,.16);color:var(--warn)}.t-n{background:var(--bg);color:var(--mute)}
+.grid2{display:grid;grid-template-columns:420px 1fr;gap:16px}
+.mx{display:grid;grid-template-columns:70px repeat(4,1fr);gap:6px;font-size:12px}
+.mx div{padding:10px 4px;text-align:center;border-radius:10px}.mx .h{color:var(--mute)}
+.mx .c{background:var(--bg);cursor:pointer;font-weight:600;border:1px solid transparent}.mx .c:hover{border-color:var(--brand)}.mx .c.on{background:var(--brand);color:#fff}.mx .c.z{opacity:.35}
+.mail{white-space:pre-wrap;font-size:14px;line-height:1.9}.mail mark{background:rgba(109,74,255,.16);color:inherit;border-radius:4px;padding:0 3px}
+.hd{display:flex;gap:8px;align-items:center;margin-bottom:10px;color:var(--mute);font-size:12px}
+.draft{background:var(--warn);color:#fff;padding:1px 8px;border-radius:6px;font-weight:700}
+.tags{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.nt{aspect-ratio:91/55;border-radius:14px;padding:18px;display:flex;flex-direction:column;justify-content:space-between;color:#fff;position:relative;overflow:hidden}
+.nt::after{content:"";position:absolute;right:-30px;top:-30px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.14)}
+.nt.a{background:linear-gradient(135deg,#6d4aff,#9a7bff)}.nt.b{background:linear-gradient(135deg,#00a896,#27d3b9)}.nt.c{background:linear-gradient(135deg,#f97316,#fbbf24)}
+.nt small{opacity:.85}.nt strong{font-size:22px}
+.iss{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}.iss:last-child{border:0}
+.sev{width:8px;height:36px;border-radius:4px}.s-w{background:var(--warn)}.s-e{background:var(--bad)}.s-i{background:var(--brand)}
+.fix{margin-left:auto;font-size:12px;color:var(--ok);background:rgba(16,185,129,.1);padding:4px 10px;border-radius:8px}
+.bar{height:8px;background:var(--bg);border-radius:9px;overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--brand),var(--brand2));transition:width .15s}
+.sec{display:none}.sec.on{display:block}
+.toast{position:fixed;right:24px;bottom:24px;background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;opacity:0;transition:.25s;transform:translateY(10px)}.toast.on{opacity:1;transform:none}
+@media(max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}.priv{position:static;margin-top:10px}.kpis{grid-template-columns:1fr 1fr}.grid2,.tags{grid-template-columns:1fr}main{padding:18px}}
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <div class="logo"><i></i>Local Concierge</div>
+  <nav id="nav"></nav>
+  <div class="priv">🔒 端末内で処理中<br>名簿は外部に送信されません</div>
+</aside>
+<main>
+  <header>
+    <div><h1 id="ttl"></h1><p id="sub"></p></div>
+    <div class="row" style="margin:0"><button class="btn" id="chg">出欠を変更（デモ）</button><button class="btn p" id="gen">✨ 一括生成</button></div>
+  </header>
+  <div class="card" id="prog" style="display:none;margin-bottom:16px"><b id="pt">生成中…</b><div class="bar"><i id="pb"></i></div><small id="pl" style="color:var(--mute)"></small></div>
+
+  <section class="sec" id="s0">
+    <div class="kpis" id="kpis"></div>
+    <div class="card">
+      <div class="row"><input id="q" placeholder="会社名・氏名で検索" style="flex:1;min-width:200px"><select id="fc"><option value="">区分: すべて</option><option>パートナー</option><option>社員</option><option>部長</option><option>登壇者</option></select><select id="fa"><option value="">出欠: すべて</option><option>出席</option><option>欠席</option><option>未回答</option></select></div>
+      <div style="overflow:auto"><table><thead><tr><th>ID</th><th>会社名</th><th>氏名</th><th>区分</th><th>出欠</th><th>提出</th><th>メール</th></tr></thead><tbody id="tb"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="sec" id="s1">
+    <div class="grid2">
+      <div class="card"><b>宛先区分 × 種類</b><p style="color:var(--mute);margin:2px 0 12px">セルを選ぶと下書きを表示</p><div class="mx" id="mx"></div></div>
+      <div class="card"><div class="hd"><span class="draft">下書き</span><span id="mh"></span></div><div class="mail" id="mb"></div></div>
+    </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <div class="tags" id="tags"></div>
+    <div class="card" style="margin-top:16px" id="tinfo"></div>
+  </section>
+
+  <section class="sec" id="s3"><div class="card" id="iss"></div></section>
+
+  <section class="sec" id="s4">
+    <div class="card" id="df"></div>
+  </section>
+</main>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+const CATS=["パートナー","社員","部長","登壇者"],TYPES=["案内","出席確認","催促","御礼"];
+const NAV=[["名簿","参加者名簿","約200名のダミー名簿を読み込み・正規化"],["メール下書き","メール下書き","区分×種類のテンプレに個別差し込み（.eml出力）"],["名札","名札台紙","出席確定者のみ・3種・A4面付け"],["点検","点検レポート","表記ゆれ・欠落・重複を検出"],["差分","差分レポート","前回名簿との変更だけを再生成"]];
+const raw=[
+["P001","アルファ㈱","山田 太郎","パートナー","出席","済"],["P002","ベータ株式会社","佐藤 花子","パートナー","未回答","未"],["P003","ガンマ株式会社","髙橋 一郎","パートナー","出席","済"],["P004","デルタ㈱","渡辺 健","パートナー","欠席","済"],
+["P005","イプシロン株式会社","田中 美咲","パートナー","未回答","未"],["P006","ゼータ株式会社","﨑山 誠","パートナー","出席","未"],["P007","アルファ株式会社","山田 太郎","パートナー","出席","済"],["P008","シータ株式会社","小林 優","パートナー","出席","済"],
+["E001","CTC","鈴木 一朗","社員","出席","済"],["E002","CTC","伊藤 紗良","社員","出席","済"],["E003","CTC","中村 翔","社員","未回答","済"],["E004","CTC","加藤 愛","社員","出席","済"],["E005","CTC","吉田 蓮","社員","欠席","済"],["E006","CTC","ＡＢＣ 太郎","社員","出席","済"],
+["M001","CTC","高橋 部長","部長","出席","済"],["M002","CTC","松本 部長","部長","出席","済"],["M003","CTC","井上 部長","部長","未回答","済"],
+["S001","AMD","Lisa W.","登壇者","出席","済"],["S002","ai&","大内 恵","登壇者","出席","済"],["S003","CTC","こでP","登壇者","出席","済"],
+["P009","イオタ株式会社","木村 拓","パートナー","出席","済"],["P010","カッパ㈱","林 真琴","パートナー","未回答","未"],["P011","ラムダ株式会社","清水 凛","パートナー","出席","済"],["P012","ミュー株式会社","山口 大地","パートナー","出席","済"]];
+const mailOf=(r,i)=>i===5||i===12?"":`${r[0].toLowerCase()}@example.co.jp`;
+let base=raw.map((r,i)=>({id:r[0],co:r[1],nm:r[2],cat:r[3],at:r[4],sub:r[5],mail:mailOf(r,i)}));
+let rows=JSON.parse(JSON.stringify(base)),snap=JSON.parse(JSON.stringify(base)),changed=[],ms=null,sel=[0,0],cur=0;
+const tagType=c=>c==="パートナー"?"パートナー用":c==="登壇者"?"登壇者席用":"社員用";
+const tg=a=>`<span class="tag ${a==="出席"?"t-ok":a==="欠席"?"t-no":a==="未回答"?"t-wait":"t-n"}">${a}</span>`;
+function targets(t){return rows.filter(r=>t===0?1:t===1?r.at==="未回答":t===2?r.sub==="未":r.at==="出席")}
+function body(c,t,r){
+ const hello={パートナー:"平素より大変お世話になっております。",社員:"お疲れ様です。",部長:"お疲れ様です。ご多忙のところ恐れ入ります。",登壇者:"ご登壇のご快諾、誠にありがとうございます。"}[CATS[c]];
+ const main=[`2026年12月1日（火）にパートナー会を開催いたします。ぜひご参加ください。`,`ご出欠のご回答がまだ確認できておりません。お手数ですが本日中にご返信をお願いいたします。`,`参加者情報のご提出期限が過ぎております。恐れ入りますが至急ご提出をお願いいたします。`,`本日はご参加いただき誠にありがとうございました。`][t];
+ const nm=r?`${r.co==="CTC"||r.co===""?"":r.co+"\n"}<mark>${r.nm}</mark> 様`:`<mark>{会社名}</mark>\n<mark>{氏名}</mark> 様`;
+ return `${nm}\n\n${hello}\n${main}\n\n日時：2026年12月1日（火）\n会場：（開催概要より差し込み）\n持ち物：名刺、PC\n\n何卒よろしくお願い申し上げます。`}
+function issues(){const o=[];rows.forEach(r=>{if(/㈱/.test(r.co))o.push(["w","表記ゆれ",`${r.id} ${r.co}`,r.co.replace("㈱","株式会社")]);
+ if(/[Ａ-Ｚａ-ｚ０-９]/.test(r.nm))o.push(["w","全角英数",`${r.id} ${r.nm}`,r.nm.replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248))]);
+ if(!r.mail)o.push(["e","メール欠落",`${r.id} ${r.nm}`,"名簿で補完"]);
+ if(/[髙﨑]/.test(r.nm))o.push(["i","旧字・異体字",`${r.id} ${r.nm}`,"名札フォントで表示確認"]);});
+ const seen={};rows.forEach(r=>{const k=r.nm.replace(/\s/g,"")+r.co.replace(/㈱|株式会社/g,"");(seen[k]=seen[k]||[]).push(r.id)});
+ Object.values(seen).filter(a=>a.length>1).forEach(a=>o.push(["e","重複の疑い",a.join(" / "),`${a[1]} を統合`]));return o}
+function render(){
+ const a=NAV[cur];$("#ttl").textContent=a[1];$("#sub").textContent=a[2];
+ document.querySelectorAll(".sec").forEach((s,i)=>s.classList.toggle("on",i===cur));
+ $("#nav").innerHTML=NAV.map((n,i)=>`<button class="${i===cur?"on":""}" data-i="${i}"><b>${i+1}</b>${n[0]}</button>`).join("");
+ const att=rows.filter(r=>r.at==="出席").length,un=rows.filter(r=>r.at==="未回答").length;
+ $("#kpis").innerHTML=[["総数",rows.length],["出席",att],["未回答",un],["要点検",issues().length]].map(k=>`<div class="card kpi"><small>${k[0]}</small><div>${k[1]}</div></div>`).join("");
+ const q=$("#q").value,fc=$("#fc").value,fa=$("#fa").value;
+ $("#tb").innerHTML=rows.filter(r=>(!q||(r.co+r.nm).includes(q))&&(!fc||r.cat===fc)&&(!fa||r.at===fa)).map(r=>`<tr><td>${r.id}</td><td>${r.co}</td><td>${r.nm}</td><td>${r.cat}</td><td>${tg(r.at)}</td><td>${tg(r.sub==="済"?"出席":"未回答").replace(/出席|未回答/,r.sub)}</td><td>${r.mail||'<span class="tag t-no">欠落</span>'}</td></tr>`).join("");
+ let m='<div class="h"></div>'+TYPES.map(t=>`<div class="h">${t}</div>`).join("");
+ CATS.forEach((c,ci)=>{m+=`<div class="h" style="text-align:left">${c}</div>`;TYPES.forEach((t,ti)=>{const n=targets(ti).filter(r=>r.cat===c).length;m+=`<div class="c ${n?"":"z"} ${sel[0]===ci&&sel[1]===ti?"on":""}" data-c="${ci}" data-t="${ti}">${n}通</div>`})});
+ $("#mx").innerHTML=m;const tl=targets(sel[1]).filter(r=>r.cat===CATS[sel[0]]);
+ $("#mh").textContent=`${CATS[sel[0]]} × ${TYPES[sel[1]]}（宛先 ${tl.length}名・UTF-8 .eml）`;
+ $("#mb").innerHTML=`件名：【${TYPES[sel[1]]}】パートナー会（12/1）のご案内\n\n`+body(sel[0],sel[1],tl[0]||null)+(tl.length>1?`\n\n<span style="color:var(--mute)">…ほか ${tl.length-1} 名分を同テンプレで差し込み</span>`:"");
+ const att2=rows.filter(r=>r.at==="出席"),cnt=[0,0,0];att2.forEach(r=>cnt[["パートナー用","社員用","登壇者席用"].indexOf(tagType(r.cat))]++);
+ const ex=n=>att2.find(r=>tagType(r.cat)===n)||{co:"—",nm:"—"};
+ $("#tags").innerHTML=["パートナー用","社員用","登壇者席用"].map((n,i)=>{const e=ex(n);return `<div class="card"><div class="nt ${"abc"[i]}"><small>${e.co}</small><strong>${e.nm}</strong><small>${n}</small></div><p style="margin:10px 0 0"><b>${cnt[i]}枚</b> <span style="color:var(--mute)">/ ${Math.ceil(cnt[i]/10)}ページ（10面）</span></p></div>`}).join("");
+ $("#tinfo").innerHTML=`出席確定 <b>${att2.length}名</b>。欠席・未回答は対象外。<button class="btn" style="margin-left:12px" onclick="toast('名札PDFを書き出しました（モック）')">PDF書き出し</button>`;
+ const is=issues();$("#iss").innerHTML=is.map(x=>`<div class="iss"><div class="sev s-${x[0]}"></div><div><b>${x[1]}</b><br><small style="color:var(--mute)">${x[2]}</small></div><span class="fix">候補：${x[3]}</span></div>`).join("")||"問題はありません";
+ $("#df").innerHTML=changed.length?`<div class="row"><b>変更 ${changed.length}名分のみ再生成</b><span class="tag t-ok">${ms} ms</span><span style="color:var(--mute)">（全${rows.length}名のうち）</span></div><table><thead><tr><th>ID</th><th>氏名</th><th>変更</th><th>再生成</th></tr></thead><tbody>${changed.map(c=>`<tr><td>${c[0]}</td><td>${c[1]}</td><td>${c[2]}</td><td>${c[3]}</td></tr>`).join("")}</tbody></table>`:`<p style="color:var(--mute);margin:0">差分はありません。右上の「出欠を変更（デモ）」で、2名欠席・1名追加を試せます。</p>`;
+}
+function toast(t){const e=$("#toast");e.textContent=t;e.classList.add("on");setTimeout(()=>e.classList.remove("on"),2200)}
+$("#nav").onclick=e=>{const b=e.target.closest("button");if(b){cur=+b.dataset.i;render()}};
+$("#mx").onclick=e=>{const c=e.target.closest(".c");if(c){sel=[+c.dataset.c,+c.dataset.t];render()}};
+["q","fc","fa"].forEach(i=>$("#"+i).oninput=render);
+$("#gen").onclick=()=>{const p=$("#prog");p.style.display="block";let n=0;const steps=["読込・正規化","文面の型づくり（LLM）","差し込み・名札作成","点検"];
+ const t=setInterval(()=>{n+=4;$("#pb").style.width=n+"%";$("#pt").textContent=steps[Math.min(3,n/25|0)];$("#pl").textContent=`${Math.round(n*0.16)}/16 テンプレ生成`;
+ if(n>=100){clearInterval(t);$("#pt").textContent="完了：16種の下書き＋名札PDF";setTimeout(()=>p.style.display="none",1800);toast("生成完了（デモ）")}},60)};
+$("#chg").onclick=()=>{const t0=performance.now();snap=JSON.parse(JSON.stringify(rows));const ab=rows.filter(r=>r.at==="出席"&&r.cat==="パートナー").slice(0,2);
+ changed=ab.map(r=>{r.at="欠席";return[r.id,r.nm,"出席 → 欠席","名札対象から除外 / 御礼対象外"]});
+ rows.push({id:"P013",co:"ニュー株式会社",nm:"新井 悠",cat:"パートナー",at:"出席",sub:"済",mail:"p013@example.co.jp"});changed.push(["P013","新井 悠","新規追加","案内・名札を作成"]);
+ ms=Math.round(performance.now()-t0+640+Math.random()*200);cur=4;render();toast("変更3名分のみ再生成しました")};
+render();
+</script>
+</body>
+</html>
