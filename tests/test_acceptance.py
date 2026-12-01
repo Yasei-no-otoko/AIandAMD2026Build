@@ -15,8 +15,9 @@ from rules import (
     diff_outputs,
     diff_rosters,
     select_recipients,
+    validate_inputs,
 )
-from schemas import Company, MailType, SubmissionStatus
+from schemas import Company, MailType, RSVP, SubmissionStatus
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDED = ROOT / "demo" / "provided"
@@ -69,12 +70,47 @@ def test_a4_import_original_values_and_exact_provided_issues(v1):
     assert len(v1.participants) == 202  # Duplicate candidates have not been merged or removed.
 
 
+def test_b_review_issues_identify_rows_companies_and_original_characters():
+    result = import_roster(PROVIDED / "data" / "roster_v1.csv")
+    row_number_by_id = {
+        participant.participant_id: row_number
+        for row_number, participant in enumerate(result.participants, start=2)
+    }
+    for issue in result.issues:
+        if issue.code in {"missing_email", "invalid_email"}:
+            assert len(issue.participant_ids) == 1
+            assert issue.row_numbers == (row_number_by_id[issue.participant_ids[0]],)
+
+    duplicate_issues = [issue for issue in result.issues if issue.code == "possible_duplicate_person"]
+    assert len(duplicate_issues) == 2
+    for issue in duplicate_issues:
+        assert issue.row_numbers == tuple(row_number_by_id[pid] for pid in issue.participant_ids)
+        assert issue.company_names
+        assert issue.company_names[0] in issue.message
+        assert all(pid in issue.message for pid in issue.participant_ids)
+
+    validated = validate_inputs(event_on(4), (), result.participants)
+    for issue in validated.issues:
+        if issue.code == "possible_duplicate_person":
+            assert issue.company_names[0] in issue.message
+            assert all(pid in issue.message for pid in issue.participant_ids)
+
+    by_id = {participant.participant_id: participant for participant in result.participants}
+    assert {by_id[pid].name for pid in ("P0011", "P0062", "P0141")} == {
+        "髙橋 裕子", "山﨑 奈々", "渡邊 翔太"
+    }
+    assert by_id["P0052"].notes == "②駐車場を利用"
+    assert by_id["P0099"].notes == "①懇親会に参加"
+
+
 def test_a4_invalid_supplemental_keeps_rows_and_rejects_badge_only_for_empty_name(v1):
     invalid = import_roster(SUPPLEMENTAL / "invalid_roster.csv")
     assert invalid.row_count == 2
     assert invalid.participants[1].name == "　"
     assert build_badge_specs(event_on(10), (), (invalid.participants[1],), BADGE_SPEC) == {}
     assert {issue.code for issue in invalid.issues} == {"missing_name", "duplicate_participant_id"}
+    duplicate_id_issue = next(issue for issue in invalid.issues if issue.code == "duplicate_participant_id")
+    assert duplicate_id_issue.row_numbers == (2, 3)
     # A whitespace-only name is blank for display, while its original raw value remains intact.
     assert not invalid.participants[1].name.strip()
 
@@ -89,11 +125,14 @@ def test_a4_email_defect_does_not_prevent_badge(v1):
 
 def test_a2_reminder_deadline_candidates_and_confirmation_boundary(v1):
     before = event_on(19, month=1)
-    after = event_on(10)
+    after = event_on(4)  # 提出期限後・リマインド送信期限の2027-02-09より前も対象とする。
+    assert before.effective_as_of.date() == before.submission_deadline
+    assert after.effective_as_of.date() < after.reminder_due
     assert select_recipients(before, (), v1, MailType.REMINDER) == []
     candidates = select_recipients(after, (), v1, MailType.REMINDER)
     assert len(candidates) == 10
     assert all(item.address_status == "needs_review" and item.email is None for item in candidates)
+    assert all(item.participant_ids_needing_review == item.participant_ids for item in candidates)
     assert all("candidate:" in item.key_for(after.event_id) for item in candidates)
     output = build_output_records(after, (), v1)
     reminders = [record for record in output.values() if record.mail_type == MailType.REMINDER]
@@ -106,6 +145,7 @@ def test_a2_reminder_deadline_candidates_and_confirmation_boundary(v1):
     only_contact = select_recipients(after, (no_id,), v1, MailType.REMINDER)
     current = next(item for item in only_contact if item.company_name == target.company_name)
     assert (current.address_status, current.email) == ("needs_review", None)
+    assert current.participant_ids_needing_review == target.participant_ids
 
     confirmed = Company(
         target.company_name, company_id="C001", contact_name="代表", contact_email="rep@example.com"
@@ -113,6 +153,7 @@ def test_a2_reminder_deadline_candidates_and_confirmation_boundary(v1):
     resolved = select_recipients(after, (confirmed,), v1, MailType.REMINDER)
     current = next(item for item in resolved if item.company_name == target.company_name)
     assert (current.address_status, current.email, current.company_id) == ("confirmed", "rep@example.com", "C001")
+    assert current.participant_ids_needing_review == ()
     assert current.key_for(after.event_id) == "acceptance-event|C001|reminder"
     assert len(resolved) == 10
 
@@ -170,6 +211,8 @@ def test_a2_personal_recipient_types(v1):
 
 
 def test_a3_exact_provided_roster_and_badge_changes(v1, v2):
+    assert (len(v1), len(v2)) == (202, 203)
+    assert len({participant.participant_id for participant in v2}) == 203
     roster_change = diff_rosters(v1, v2)
     assert roster_change.business_change_count == 7
     assert len(roster_change.timestamp_changes) == 6
@@ -181,6 +224,9 @@ def test_a3_exact_provided_roster_and_badge_changes(v1, v2):
     }
     before = build_output_records(event_on(10), (), v1)
     after = build_output_records(event_on(10), (), v2)
+    # 初期生成では重複候補の原行を保持し、提供受入値の名札行数を維持する。
+    assert len(badges(before)) == 151
+    assert len(badges(after)) == 153
     changes = diff_outputs(before, after)
     badge_changes = changes.for_kind(before, after, "badge")
     assert len(badge_changes.added) == 4
@@ -214,6 +260,56 @@ def test_a3_supplemental_delete_email_and_confirmed_name_changes():
     mail_changes = changes.for_kind(before, after, "mail")
     assert any("T0001" in key for key in mail_changes.revoked)
     assert all(key in before and before[key].kind == "mail" for key in mail_changes.revoked)
+
+
+def test_b_timestamp_only_change_does_not_change_outputs(v1):
+    target = v1[0]
+    changed = tuple(
+        replace(participant, updated_at="2099-01-01 00:00")
+        if participant.participant_id == target.participant_id else participant
+        for participant in v1
+    )
+    roster_change = diff_rosters(v1, changed)
+    assert roster_change.business_change_count == 0
+    assert [change.participant_id for change in roster_change.changes] == [target.participant_id]
+    assert roster_change.changes[0].change_type == "timestamp_only"
+    assert [change.participant_id for change in roster_change.timestamp_changes] == [target.participant_id]
+
+    before = build_output_records(event_on(4), (), v1, BADGE_SPEC)
+    after = build_output_records(event_on(4), (), changed, BADGE_SPEC)
+    changes = diff_outputs(before, after)
+    assert (changes.added, changes.updated, changes.revoked) == ((), (), ())
+    assert set(changes.unchanged) == set(before)
+
+
+def test_b_single_unknown_to_confirmed_revokes_only_check_and_adds_one_badge(v1):
+    event = event_on(4)
+    target = next(
+        participant for participant in v1
+        if participant.rsvp is RSVP.UNKNOWN and participant.has_valid_email and not participant.excluded
+    )
+    changed = tuple(
+        replace(participant, rsvp=RSVP.CONFIRMED)
+        if participant.participant_id == target.participant_id else participant
+        for participant in v1
+    )
+    before = build_output_records(event, (), v1, BADGE_SPEC)
+    after = build_output_records(event, (), changed, BADGE_SPEC)
+    attendance_check_key = f"{event.event_id}|{target.participant_id}|{MailType.ATTENDANCE_CHECK.value}"
+    assert attendance_check_key in before
+    assert attendance_check_key not in after
+    remaining_checks = select_recipients(event, (), changed, MailType.ATTENDANCE_CHECK)
+    assert all(recipient.participant_id != target.participant_id for recipient in remaining_checks)
+    assert len(badges(after)) == len(badges(before)) + 1
+
+    changes = diff_outputs(before, after)
+    badge_changes = changes.for_kind(before, after, "badge")
+    assert len(badge_changes.added) == 1
+    assert target.participant_id in badge_changes.added[0]
+    assert (badge_changes.updated, badge_changes.revoked) == ((), ())
+    assert changes.added == badge_changes.added
+    assert changes.revoked == (attendance_check_key,)
+    assert changes.updated == ()
 
 
 def test_badge_lines_preserve_person_text_and_use_type_mapping(v1):
