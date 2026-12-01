@@ -106,17 +106,30 @@ class _DeptBadgeRenderer:
         return fields
 
     def draw_face(self, c, f: dict) -> None:
-        self._base.draw_face(c, f)
-        dept_title = f.get("dept_title", "")
-        if not dept_title:
-            return
         MM = 72.0 / 25.4
-        self._base._draw_text_box(
-            c, f["id"], dept_title, self.spec["dept"],
-            self._base.font_r,
-            MM * self.spec["fold"]["face_width_mm"],
-            MM * self.spec["fold"]["face_height_mm"],
-        )
+        line1 = f.get("line1", "")
+        if "\n" in line1:
+            parts = line1.split("\n", 1)
+            f["line1"] = parts[0]
+            self._base.draw_face(c, f)
+            f["line1"] = line1
+            title_text = parts[1]
+            self._base._draw_text_box(
+                c, f["id"], title_text, self.spec["dept"],
+                self._base.font_r,
+                MM * self.spec["fold"]["face_width_mm"],
+                MM * self.spec["fold"]["face_height_mm"],
+            )
+        else:
+            self._base.draw_face(c, f)
+            dept_title = f.get("dept_title", "")
+            if dept_title:
+                self._base._draw_text_box(
+                    c, f["id"], dept_title, self.spec["dept"],
+                    self._base.font_r,
+                    MM * self.spec["fold"]["face_width_mm"],
+                    MM * self.spec["fold"]["face_height_mm"],
+                )
 
     def draw_cell(self, c, x: float, y: float, f: dict | None) -> None:
         spec = self.spec
@@ -239,6 +252,8 @@ def _clean_rows(rows: Sequence[Mapping[str, object]], spec: dict) -> list[dict[s
 
 def _html_lines(text: str, box: dict, spec: dict) -> tuple[list[str], float, bool]:
     # CSS測定に頼ると印刷実機で寸法が変わるため、全角基準で同じ縮小・2行分岐を行う。
+    if "\n" in text:
+        return _html_lines_multi(text, box, spec)
     width = (spec["fold"]["face_width_mm"] - 2 * spec["safe_margin_mm"]) * 72 / 25.4
     height = box["height_mm"] * 72 / 25.4
     size = float(box["max_pt"])
@@ -256,6 +271,19 @@ def _html_lines(text: str, box: dict, spec: dict) -> tuple[list[str], float, boo
             return lines, size, False
     middle = len(text) // 2
     return [text[:middle], text[middle:]], size, True
+
+
+def _html_lines_multi(text: str, box: dict, spec: dict) -> tuple[list[str], float, bool]:
+    parts = text.split("\n")
+    all_lines: list[str] = []
+    min_size = float(box["max_pt"])
+    any_overflow = False
+    for part in parts:
+        lines, size, overflow = _html_lines(part, box, spec)
+        all_lines.extend(lines)
+        min_size = min(min_size, size)
+        any_overflow = any_overflow or overflow
+    return all_lines, min_size, any_overflow
 
 
 def _html_width(text: str, size: float) -> float:
