@@ -1,0 +1,27 @@
+{
+  "note": "追加の検証用データ。提供原簿に存在する補助情報とは混同しない。",
+  "companies": [
+    {
+      "company_id": "TEST-C001",
+      "company_name": "検証用未登録会社株式会社",
+      "contact_name": "検証 代表",
+      "contact_email": "representative@example.com",
+      "submission_status": "missing"
+    },
+    {
+      "company_id": "TEST-C002",
+      "company_name": "検証用提出不要会社株式会社",
+      "contact_name": "検証 不要",
+      "contact_email": "not-required@example.com",
+      "not_required": true
+    },
+    {
+      "company_id": "TEST-C003",
+      "company_name": "清流ブリッジ電子株式会社",
+      "actual_attendance": {
+        "P0002": "attended",
+        "P0001": "absent"
+      }
+    }
+  ]
+}

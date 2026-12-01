@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}}</title>
+<style>
+@page { size: {{PAPER_WIDTH}}mm {{PAPER_HEIGHT}}mm; margin: 0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: "BIZ UDGothic", "BIZ UDゴシック", "IPAexGothic", sans-serif; }
+.sheet { width: {{PAPER_WIDTH}}mm; height: {{PAPER_HEIGHT}}mm; display: grid; grid-template-columns: repeat(2, {{CELL_WIDTH}}mm); grid-template-rows: repeat(2, {{CELL_HEIGHT}}mm); break-after: page; page-break-after: always; overflow: hidden; }
+.sheet:last-child { break-after: auto; page-break-after: auto; }
+.cell { position: relative; width: {{CELL_WIDTH}}mm; height: {{CELL_HEIGHT}}mm; outline: {{CUT_WIDTH}}pt solid {{CUT_COLOR}}; outline-offset: -{{CUT_WIDTH}}pt; overflow: hidden; }
+.cell::after { content: ""; position: absolute; z-index: 3; left: 0; right: 0; bottom: calc({{FOLD}}mm - {{FOLD_WIDTH}}pt / 2); height: {{FOLD_WIDTH}}pt; background: repeating-linear-gradient(to right, {{FOLD_COLOR}} 0, {{FOLD_COLOR}} {{FOLD_DASH}}); pointer-events: none; }
+.face { position: absolute; left: 0; bottom: 0; width: 100%; height: {{FACE_HEIGHT}}mm; }
+.face.upper { top: 0; bottom: auto; transform: rotate(180deg); }
+.band { position: absolute; top: var(--band-offset); left: var(--band-inset); right: var(--band-inset); height: var(--band-height); background: var(--band); }
+.label { position: absolute; top: var(--band-offset); left: var(--band-inset); right: var(--band-inset); height: var(--band-height); color: var(--label-color); font-size: var(--label-size); font-weight: 700; line-height: var(--band-height); text-align: center; }
+.line1, .line2 { position: absolute; top: var(--top); left: {{SAFE_MARGIN}}mm; right: {{SAFE_MARGIN}}mm; height: var(--box-height); display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-color); font-size: var(--font-size); line-height: var(--line-height); text-align: center; }
+@media screen { .sheet { margin: 8px; box-shadow: 0 0 4px #888; } }
+@media print { html, body { width: {{PAPER_WIDTH}}mm; } .sheet { margin: 0; box-shadow: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
+</style>
+</head>
+<body>{{PAGES}}</body>
+</html>

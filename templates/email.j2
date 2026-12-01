@@ -1,0 +1,30 @@
+{% if participant_company_name %}{{ participant_company_name }}
+{% endif %}{{ recipient_name }} 様
+
+{{ opening }}
+
+{% if mail_type != "thanks" %}【開催案内】
+イベント名：{{ event_name }}
+日時：{{ event_datetime }}
+会場：{{ venue }}
+{% endif %}{% if mail_type in ("invitation", "attendance_check") %}{% if items_to_bring %}持ち物：{{ items_to_bring }}
+{% endif %}{% if dress_code %}服装：{{ dress_code }}
+{% endif %}
+{% if mail_type == "attendance_check" %}【出欠回答】
+お手数ですが、出欠のご回答をお願いいたします。
+{% endif %}{% endif %}{% if mail_type == "reminder" %}【提出期限】
+参加者情報の提出期限：{{ submission_deadline }}
+催促期限：{{ reminder_due }}
+{% if reminder_overdue %}催促期限を過ぎています。速やかにご提出をお願いいたします。
+{% else %}期限までにご提出をお願いいたします。
+{% endif %}
+{% endif %}{% if mail_type in ("invitation", "attendance_check", "reminder") and attachment_names %}【添付予定】
+{% for name in attachment_names %}・{{ name }}（実ファイル未提供）
+{% endfor %}
+{% endif %}
+{{ closing }}
+
+{{ organizer_name }}
+{{ contact_department }}
+連絡先：{{ contact_email }}
+受付時間：{{ contact_hours }}

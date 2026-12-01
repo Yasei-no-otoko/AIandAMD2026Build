@@ -19,3 +19,11 @@
 - `opencode models` は共有サービス経由で `aiand/` のモデルを14件読み込んだ。2.4.3 の `models` にプロバイダー名を位置引数で渡すとエラーになる。
 - `aiand code` で OpenCode の画面が開き、既定モデル `aiand/zai-org/glm-5.3` が表示された。
 - OpenCode からの推論テストは ai& に到達し、対象組織のクレジット不足で拒否された。モデル応答の確認には組織のクレジットが必要。[ai& のクレジット仕様](https://docs.aiand.com/billing/credits/)
+
+## PLAN.md 実装時の SDK 確認
+
+2026-12-01 に作業環境と公式資料を照合した。
+
+- OpenCode 2.4.3 では `opencode run -m 'aiand/moonshotai/kimi-k3.1-pro#low'` でモデルと推論量を指定できる。この環境のモデル一覧に `low`、`high`、`max` が表示された。[OpenCode モデル設定](https://opencode.ai/docs/models/#variants)
+- OpenAI Python SDK 3.61.0 の HTTP クライアントは従来の `httpx` から `httpx2` に変わっている。`AsyncOpenAI` の `base_url`、`max_retries=0`、Chat Completions の `max_completion_tokens`、`reasoning_effort`、`response_format` は利用できる。[OpenAI Python SDK 3.61.0](https://pypi.org/project/openai/3.61.0/) · [ai& Chat Completions](https://docs.aiand.com/api/chat-completions/)
+- ai& CLI 0.8.0 ではキーの標準出力への受け渡しは `aiand key export` を使う。既存のログインキーを使う場合、`--for https://api.aiand.com` で発行元との一致を確認できる。組織の残高は推論を実行せずに確認できる。[ai& CLI](https://docs.aiand.com/cli/) · [ai& 残高 API](https://docs.aiand.com/billing/balance/)
