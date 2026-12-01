@@ -105,11 +105,15 @@ def load_inputs(csv_source: Any, event_source: Any, *, keep_supplementals: bool 
         "event": event, "participants": participants, "companies": companies,
         "validation": result, "source_label": f"{result.row_count}行を取込済み",
         "tone": old.get("tone", TONES[0]) if old else TONES[0],
+        "send_absence_report": (
+            old.get("send_absence_report", False)
+            if old and keep_supplementals else False
+        ),
     }
     st.session_state.candidate = None
     st.session_state.last_error = None
     # 新入力時だけ既存キーの表を初期化する。確定版には触れない。
-    for key in ("roster_editor", "company_editor", "as_of_date_input", "as_of_time_input", "purpose_select", "tone_select"):
+    for key in ("roster_editor", "company_editor", "as_of_date_input", "as_of_time_input", "purpose_select", "tone_select", "absence_report_checkbox"):
         st.session_state.pop(key, None)
 
 
@@ -162,6 +166,7 @@ def editing_snapshot() -> dict[str, Any]:
         "message_parts": {k: v.model_dump(mode="json") for k, v in st.session_state.message_cache.items()},
         "version": committed["version"] if committed else 0,
         "tone": data["tone"],
+        "send_absence_report": data.get("send_absence_report", False),
         "accepted": committed_snapshot(committed) if committed else None,
     }
 
@@ -177,6 +182,8 @@ def committed_snapshot(committed: dict[str, Any]) -> dict[str, Any]:
         "version": committed["version"], "model_id": committed["model_id"],
         "generation_source": committed["generation_source"], "created_at": committed["created_at"],
         "tone": committed["tone"], "source_label": committed["source_label"],
+        "email_template_version": committed.get("email_template_version", 1),
+        "send_absence_report": committed.get("send_absence_report", False),
     }
 
 
@@ -254,8 +261,13 @@ def restore_snapshot(content: bytes) -> None:
     from rules import validate_inputs
     raw = json.loads(content.decode("utf-8-sig"))
     expected = {"schema_version", "event", "companies", "participants", "message_parts", "version", "tone", "accepted"}
-    if set(raw) != expected or raw["schema_version"] != 1 or type(raw["version"]) is not int:
+    if not expected <= set(raw) or set(raw) - expected - {"send_absence_report"}:
         raise ValueError("未対応のスナップショット形式です")
+    if raw["schema_version"] != 1 or type(raw["version"]) is not int:
+        raise ValueError("未対応のスナップショット形式です")
+    send_absence_report = raw.get("send_absence_report", False)
+    if type(send_absence_report) is not bool:
+        raise ValueError("開催報告オプションは真偽値である必要があります")
     if raw["tone"] not in TONES:
         raise ValueError("文体の値が不正です")
     event = decode_event(raw["event"])
@@ -270,8 +282,18 @@ def restore_snapshot(content: bytes) -> None:
     if accepted is not None:
         required = {"event", "companies", "participants", "message_parts", "output_fingerprints", "version",
                     "model_id", "generation_source", "created_at", "tone", "source_label"}
-        if set(accepted) != required or type(accepted["version"]) is not int or accepted["version"] < 1:
+        optional = {"email_template_version", "send_absence_report"}
+        if not required <= set(accepted) or set(accepted) - required - optional:
             raise ValueError("確定版の監査項目が不正です")
+        if type(accepted["version"]) is not int or accepted["version"] < 1:
+            raise ValueError("確定版の監査項目が不正です")
+        email_template_version = accepted.get("email_template_version", 1)
+        accepted_absence_report = accepted.get("send_absence_report", False)
+        if email_template_version == 1 and accepted_absence_report:
+            raise ValueError("旧メールテンプレート版では開催報告オプションを使用できません")
+        if (type(email_template_version) is not int or email_template_version not in (1, 2)
+                or type(accepted_absence_report) is not bool):
+            raise ValueError("メールテンプレート版または開催報告オプションが不正です")
         if accepted["version"] != raw["version"] or accepted["generation_source"] not in {"実モデル生成", "実生成キャッシュ"}:
             raise ValueError("確定版の版数または生成元が不正です")
         base_event = decode_event(accepted["event"])
@@ -280,9 +302,15 @@ def restore_snapshot(content: bytes) -> None:
         if validate_inputs(base_event, base_companies, base_people).errors:
             raise ValueError("確定版の業務検証に失敗しました")
         parts = decode_accepted_parts(accepted["message_parts"])
-        records, drafts = materialize_outputs(base_event, base_companies, base_people, parts)
-        if not output_fingerprints_match(records, accepted["output_fingerprints"]):
+        records, drafts = materialize_outputs(
+            base_event, base_companies, base_people, parts,
+            send_absence_report=accepted_absence_report,
+            email_template_version=email_template_version,
+        )
+        compatible_records = restore_compatible_output_records(records, accepted["output_fingerprints"])
+        if compatible_records is None:
             raise ValueError("確定版の出力指紋が再構築結果と一致しません")
+        records = compatible_records
         from render import render_badges
         current_art = render_badges(badge_rows(base_event, base_companies, base_people), title="参加証")
         empty_art = render_badges([], title="再印刷分")
@@ -293,13 +321,16 @@ def restore_snapshot(content: bytes) -> None:
             "version": accepted["version"], "created_at": accepted["created_at"], "source_label": accepted["source_label"],
             "badge_current": current_art, "badge_changed": empty_art, "model_id": accepted["model_id"],
             "tone": accepted["tone"], "generation_source": accepted["generation_source"],
+            "email_template_version": email_template_version,
+            "send_absence_report": accepted_absence_report,
         }
         # キャッシュキーを復元して、名簿だけの次回変更を追加推論0で処理する。
         for audience in Audience:
             key = cache_key_for_restored(accepted["model_id"], audience, base_event, accepted["tone"])
             cache[key] = AudienceGeneration(audience=audience.value, messages=parts[audience.value])
     st.session_state.editing = {"event": event, "participants": participants, "companies": companies,
-                                "validation": input_validation, "source_label": "スナップショット復元", "tone": raw["tone"]}
+                                "validation": input_validation, "source_label": "スナップショット復元", "tone": raw["tone"],
+                                "send_absence_report": send_absence_report}
     st.session_state.message_cache = cache
     st.session_state.committed = restored_committed
     st.session_state.previous_committed = None
@@ -307,7 +338,7 @@ def restore_snapshot(content: bytes) -> None:
     st.session_state.metrics = {"api_calls": 0, "message_reuse": True, "restored": True, "response_metadata": {}}
     st.session_state.last_error = None
     for key in ("roster_editor", "company_editor", "draft_preview_select", "mail_type_preview_select",
-                "as_of_date_input", "as_of_time_input", "purpose_select", "tone_select"):
+                "as_of_date_input", "as_of_time_input", "purpose_select", "tone_select", "absence_report_checkbox"):
         st.session_state.pop(key, None)
 
 
@@ -353,12 +384,12 @@ def output_fingerprint(record: OutputRecord) -> str:
     return sha256(content.encode("utf-8")).hexdigest()
 
 
-def output_fingerprints_match(
+def restore_compatible_output_records(
     records: Mapping[str, OutputRecord], expected: Mapping[str, str]
-) -> bool:
-    """新形式を優先し、役職追加前の確定版も旧指紋として照合する。"""
+) -> dict[str, OutputRecord] | None:
+    """新形式を優先し、一致した側のrecordsを返す。旧形式もmail和其他項目は厳密に照合する。"""
     if {key: output_fingerprint(record) for key, record in records.items()} == expected:
-        return True
+        return dict(records)
     legacy = {}
     for key, record in records.items():
         if record.kind != "badge":
@@ -371,7 +402,16 @@ def output_fingerprints_match(
             if payload["line1"].endswith(suffix):
                 payload["line1"] = payload["line1"][:-len(suffix)]
         legacy[key] = replace(record, payload=payload)
-    return {key: output_fingerprint(record) for key, record in legacy.items()} == expected
+    if {key: output_fingerprint(record) for key, record in legacy.items()} == expected:
+        return legacy
+    return None
+
+
+def output_fingerprints_match(
+    records: Mapping[str, OutputRecord], expected: Mapping[str, str]
+) -> bool:
+    """新形式を優先し、役職追加前の確定版も旧指紋として照合する。"""
+    return restore_compatible_output_records(records, expected) is not None
 
 
 def badge_specification() -> dict[str, Any]:
@@ -379,14 +419,28 @@ def badge_specification() -> dict[str, Any]:
 
 
 def materialize_outputs(event: Event, companies: tuple[Company, ...], participants: tuple[Participant, ...],
-                        message_parts: dict[str, Any]) -> tuple[dict[str, OutputRecord], dict[str, Draft]]:
+                        message_parts: dict[str, Any], *,
+                        send_absence_report: bool = False,
+                        email_template_version: int = 2) -> tuple[dict[str, OutputRecord], dict[str, Draft]]:
     """実際にCSVへ出るto/subject/bodyだけをメールの変更fingerprintsに使う。"""
     from exports import build_drafts
     from rules import build_output_records, select_recipients
+    if type(send_absence_report) is not bool:
+        raise TypeError("send_absence_report は真偽値である必要があります")
     recipients = [recipient for kind in MailType
-                  for recipient in select_recipients(event, companies, participants, kind)]
-    drafts = build_drafts(event, recipients, message_parts)
-    records = build_output_records(event, companies, participants, badge_specification())
+                  for recipient in select_recipients(
+                      event, companies, participants, kind,
+                      send_absence_report=send_absence_report,
+                  )]
+    drafts = build_drafts(
+        event, recipients, message_parts,
+        email_template_version=email_template_version,
+        send_absence_report=send_absence_report,
+    )
+    records = build_output_records(
+        event, companies, participants, badge_specification(),
+        send_absence_report=send_absence_report,
+    )
     for key, draft in drafts.items():
         if key not in records:
             raise ValueError(f"宛先と出力指紋のキーが一致しません: {key}")
@@ -457,6 +511,12 @@ def generate_candidate() -> None:
         validation = validate_inputs(data["event"], data["companies"], data["participants"])
         if validation.errors:
             raise ValueError("必須入力エラーがあります。入力タブを確認してください")
+        for field_name, label, enum_type in (
+            ("audience", "参加区分", Audience), ("rsvp", "出欠", RSVP),
+            ("submission_status", "提出状況", SubmissionStatus),
+        ):
+            if any(not isinstance(getattr(person, field_name), enum_type) for person in data["participants"]):
+                raise ValueError(f"不明な{label}があります。『取込・確認』タブの赤字行を修正してください")
         if data["event"].purpose not in PURPOSES or data["tone"] not in TONES:
             raise ValueError("モデルには一般化した目的・文体の選択肢だけを渡せます")
         result = generate_message_parts(
@@ -469,7 +529,11 @@ def generate_candidate() -> None:
             details = " / ".join(f"{a}: {f.detail}" for a, f in result.failures.items())
             raise RuntimeError("全区分が成功していないため未確定です。" + details)
         parts = accepted_parts_from_cache(work_cache, data["event"], data["tone"], model_id)
-        records, drafts = materialize_outputs(data["event"], data["companies"], data["participants"], parts)
+        records, drafts = materialize_outputs(
+            data["event"], data["companies"], data["participants"], parts,
+            send_absence_report=data.get("send_absence_report", False),
+            email_template_version=2,
+        )
         changes = diff_outputs(old["records"], records) if old else ChangeSet(added=tuple(sorted(records)))
         from rules import build_badge_specs
         specs = build_badge_specs(data["event"], data["companies"], data["participants"], badge_specification())
@@ -486,6 +550,8 @@ def generate_candidate() -> None:
             "version": (old["version"] + 1) if old else 1, "created_at": datetime.now(TOKYO).isoformat(),
             "source_label": data["source_label"], "badge_current": current_art, "badge_changed": changed_art,
             "model_id": model_id, "tone": data["tone"],
+            "email_template_version": 2,
+            "send_absence_report": data.get("send_absence_report", False),
             "generation_source": "実生成キャッシュ" if result.api_calls == 0 else "実モデル生成",
         }
         metrics = {"elapsed_seconds": round(clock.perf_counter() - started, 3),
@@ -592,8 +658,20 @@ def update_companies_from_editor(edited: pd.DataFrame) -> None:
         for p in st.session_state.editing["participants"])
 
 
+def _sync_absence_report_option() -> None:
+    """Widget callbacks run before sidebar serialization on the next script run."""
+    data = st.session_state.editing
+    if not data:
+        return
+    event = data["event"]
+    enabled = event.effective_as_of > event.end_at
+    value = bool(st.session_state.get("absence_report_checkbox", False)) if enabled else False
+    st.session_state.absence_report_checkbox = value
+    data["send_absence_report"] = value
+
+
 def input_tab() -> None:
-    st.subheader("入力と業務確認")
+    st.subheader("①② 取込・入力と業務確認")
     col1, col2 = st.columns(2)
     if col1.button("提供v1を読み込む", key="load_demo_v1_button", width="stretch"):
         load_inputs(DEMO / "roster_v1.csv", DEMO / "event.json", keep_supplementals=False)
@@ -615,6 +693,19 @@ def input_tab() -> None:
     tone = st.selectbox("文体", TONES, index=TONES.index(data["tone"]), key="tone_select")
     data["event"] = replace(event, as_of=datetime.combine(as_of_date, as_of_time, TOKYO), purpose=purpose)
     data["tone"] = tone
+    after_event = data["event"].effective_as_of > data["event"].end_at
+    if not after_event:
+        st.session_state.absence_report_checkbox = False
+        data["send_absence_report"] = False
+    absence_report = st.checkbox(
+        "実参加が欠席と確認済みの外部パートナーへ開催報告を作成（開催終了後のみ）",
+        value=data.get("send_absence_report", False),
+        disabled=not after_event,
+        key="absence_report_checkbox",
+        on_change=_sync_absence_report_option,
+        help="予定RSVPの欠席や未確認からは推定しません。添付予定はありません。",
+    )
+    data["send_absence_report"] = absence_report if after_event else False
     with st.expander("開催概要の編集（日時変更だけではモデルを再生成しません）"):
         with st.form("event_details_form"):
             name = st.text_input("イベント名", event.event_name)
@@ -680,8 +771,24 @@ def input_tab() -> None:
         "roster_template.csv", "text/csv", key="roster_template_download")
 
 
+def build_undetermined_previews(event: Event, kind: MailType,
+                                message_parts: dict[str, Any], *,
+                                email_template_version: int = 2,
+                                send_absence_report: bool = False) -> dict[str, Draft]:
+    """画面だけの4区分プレビュー。確定出力とは別の、区分別仮IDを使う。"""
+    from exports import build_drafts
+    from schemas import Recipient
+    return build_drafts(event, [Recipient(
+        mail_type=kind, participant_id=f"__undetermined_preview_{audience.value}__",
+        audience=audience, name=f"宛先未確定（{AUDIENCE_LABELS[audience]}）",
+        company_name="", address_status="needs_review",
+    ) for audience in Audience], message_parts,
+        email_template_version=email_template_version,
+        send_absence_report=send_absence_report)
+
+
 def mail_tab() -> None:
-    st.subheader("メール下書き")
+    st.subheader("③ メール下書きの確認")
     committed = st.session_state.committed
     if not committed:
         st.info("入力後、『変更・出力』タブから一括生成してください。")
@@ -689,19 +796,19 @@ def mail_tab() -> None:
     st.caption(f"確定済み v{committed['version']}／モデル固有の名簿や日付は送信していません")
     kind = st.selectbox("表示する種類", list(MAIL_LABELS), format_func=lambda x: MAIL_LABELS[x], key="mail_type_preview_select")
     selected_drafts = [draft for draft in committed["drafts"].values() if draft.mail_type == kind]
-    rows = [{"種類": MAIL_LABELS[draft.mail_type], "宛先": "、".join(draft.to) or "宛先要確認",
+    rows = [{"種類": MAIL_LABELS[draft.mail_type], "用途": draft.usage or MAIL_LABELS[draft.mail_type],
+             "宛先": "、".join(draft.to) or "宛先要確認",
              "件名": draft.subject, "状態": draft.status, "生成元": committed["generation_source"]}
             for draft in selected_drafts]
     st.dataframe(rows, width="stretch", hide_index=True)
     options = [draft.key for draft in selected_drafts]
     if not options:
         st.info("この時点の宛先対象は0件です。以下は実在者を宛先にしない、4区分の宛先未確定プレビューです。")
-        from exports import build_drafts
-        from schemas import Recipient
-        previews = build_drafts(committed["event"], [Recipient(
-            mail_type=kind, participant_id="__undetermined_preview__", audience=audience,
-            name=f"宛先未確定（{AUDIENCE_LABELS[audience]}）", company_name="", address_status="needs_review",
-        ) for audience in Audience], committed["message_parts"])
+        previews = build_undetermined_previews(
+            committed["event"], kind, committed["message_parts"],
+            email_template_version=committed.get("email_template_version", 1),
+            send_absence_report=committed.get("send_absence_report", False),
+        )
         for preview in previews.values():
             with st.expander(f"{AUDIENCE_LABELS[preview.recipient.audience]}／{preview.subject}"):
                 st.caption("宛先未確定・出力件数0件。確定出力IDには含めません。")
@@ -711,13 +818,16 @@ def mail_tab() -> None:
     draft = committed["drafts"][selected]
     st.markdown(f"**宛先:** `{'、'.join(draft.to) or '宛先要確認'}`  ")
     st.markdown(f"**件名:** {draft.subject}")
-    st.text_area("本文", draft.body, height=430, disabled=True, key="draft_body_preview")
+    st.text_area(
+        "本文", draft.body, height=430, disabled=True,
+        key=f"draft_body_preview_v{committed['version']}_{selected}",
+    )
     if draft.status != "ready":
         st.warning("代表連絡先またはメール形式を確認してください。実送信は行いません。")
 
 
 def badge_tab() -> None:
-    st.subheader("名札・席札")
+    st.subheader("③ 名札・席札の確認")
     committed = st.session_state.committed
     if not committed:
         st.info("一括生成後に、A4縦2×2の現行台紙を表示します。")
@@ -746,7 +856,11 @@ def business_diff(previous: tuple[Participant, ...], current: tuple[Participant,
 
 def pending_output_changes(data: dict[str, Any], committed: dict[str, Any]) -> ChangeSet:
     from rules import diff_outputs
-    records, _ = materialize_outputs(data["event"], data["companies"], data["participants"], committed["message_parts"])
+    records, _ = materialize_outputs(
+        data["event"], data["companies"], data["participants"], committed["message_parts"],
+        send_absence_report=data.get("send_absence_report", False),
+        email_template_version=2,
+    )
     return diff_outputs(committed["records"], records)
 
 
@@ -757,7 +871,7 @@ def badge_change_counts(changes: ChangeSet, current: dict[str, OutputRecord], pr
 
 
 def output_tab() -> None:
-    st.subheader("変更・出力")
+    st.subheader("③④⑤ 生成・差分・ZIP")
     data = st.session_state.editing
     committed = st.session_state.committed
     if not data:
@@ -771,7 +885,8 @@ def output_tab() -> None:
         roster_diff = business_diff(committed["participants"], data["participants"])
         pending = pending_output_changes(data, committed)
         pending_badges = badge_change_counts(pending, materialize_outputs(
-            data["event"], data["companies"], data["participants"], committed["message_parts"])[0], committed["records"])
+            data["event"], data["companies"], data["participants"], committed["message_parts"],
+            send_absence_report=data.get("send_absence_report", False), email_template_version=2)[0], committed["records"])
         st.info(f"未確定の名札差分（新規 / 更新 / 失効）: **{pending_badges[0]} / {pending_badges[1]} / {pending_badges[2]}**")
         if roster_diff.changes:
             st.markdown(f"**未確定の名簿差分（業務 {roster_diff.business_change_count} 件／更新日時 {len(roster_diff.timestamp_changes)} 件）**")
@@ -878,16 +993,18 @@ def load_inputs_from_current_roster(event_source: bytes) -> None:
     st.session_state.candidate = None
 
 
-def main() -> None:
-    load_dotenv()
-    st.set_page_config(page_title="パートナー会 事務局アシスタント", layout="wide")
-    init_state()
-    st.title("パートナー会 事務局アシスタント")
-    st.caption("下書き作成と印刷準備のみ。実送信・提供原本の上書きは行いません。")
-    sidebar()
+def render_summary() -> None:
+    """入力タブで反映した基準日時・名簿編集を、同じ実行内の概要表示に使う。"""
     data = st.session_state.editing
     committed = st.session_state.committed
     if data:
+        if committed:
+            badge_count = sum(record.kind == "badge" for record in committed["records"].values())
+            accepted_summary = (f"v{committed['version']}（下書き{len(committed['drafts'])}件／名札{badge_count}枚／"
+                                f"失効出力{len(committed['changes'].revoked)}件）")
+        else:
+            accepted_summary = "未生成"
+        st.caption(f"編集中の基準日時: {data['event'].effective_as_of.isoformat()} ｜ 確定版: {accepted_summary}")
         participants = data["participants"]
         missing_companies = len({p.company_name for p in participants if p.submission_status == SubmissionStatus.MISSING})
         roster_diff = business_diff(committed["participants"], participants) if committed else None
@@ -900,13 +1017,29 @@ def main() -> None:
             col.metric(label, value)
         if committed:
             pending = pending_output_changes(data, committed)
-            current_records, _ = materialize_outputs(data["event"], data["companies"], data["participants"], committed["message_parts"])
+            current_records, _ = materialize_outputs(
+                data["event"], data["companies"], data["participants"], committed["message_parts"],
+                send_absence_report=data.get("send_absence_report", False), email_template_version=2)
             counts = badge_change_counts(pending, current_records, committed["records"])
             st.caption(f"未確定の名札差分（新規 / 更新 / 失効）: {counts[0]} / {counts[1]} / {counts[2]}")
             accepted_previous = st.session_state.previous_committed
             accepted_counts = badge_change_counts(committed["changes"], committed["records"], accepted_previous["records"] if accepted_previous else {})
             st.caption(f"確定済み v{committed['version']} の名札実績（新規 / 更新 / 失効）: {accepted_counts[0]} / {accepted_counts[1]} / {accepted_counts[2]}")
-    tab_input, tab_mail, tab_badge, tab_output = st.tabs(["入力", "メール", "名札・席札", "変更・出力"])
+
+
+def main() -> None:
+    load_dotenv()
+    st.set_page_config(page_title="パートナー会 事務局アシスタント", layout="wide")
+    init_state()
+    st.title("パートナー会 事務局アシスタント")
+    st.caption("下書き作成と印刷準備のみ。実送信・提供原本の上書きは行いません。")
+    sidebar()
+    st.markdown("**操作の順序:** ① 取込 → ② 入力と業務確認 → ③ 一括生成・確定／下書き・台紙確認 → ④ 差分・失効確認 → ⑤ 確定版ZIP")
+    # 概要はタブより上に表示するが、中身は input_tab() が入力値を反映した後に描画する。
+    summary = st.container()
+    tab_input, tab_mail, tab_badge, tab_output = st.tabs([
+        "①② 取込・確認", "③ メール下書き", "③ 名札・席札", "③④⑤ 生成・差分・ZIP",
+    ])
     with tab_input:
         input_tab()
     with tab_mail:
@@ -915,6 +1048,8 @@ def main() -> None:
         badge_tab()
     with tab_output:
         output_tab()
+    with summary:
+        render_summary()
 
 
 if __name__ == "__main__":

@@ -11,8 +11,10 @@ import json
 import os
 import time
 from collections.abc import Iterable, Mapping, MutableMapping
+from decimal import Decimal, InvalidOperation
 from threading import RLock
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -35,7 +37,9 @@ FailureKind = Literal[
     "api_error",
     "configuration_error",
     "cancelled",
+    "incomplete_response",
 ]
+ResponseFormat = Literal["json_schema", "json_object", "prompt_json"]
 AUDIENCES: tuple[Audience, ...] = ("partner", "employee", "manager", "speaker")
 MESSAGE_KINDS: tuple[MessageKind, ...] = (
     "invitation",
@@ -79,6 +83,13 @@ class MessagePart(StrictModel):
             raise ValueError("本文に使用できない文字が含まれています")
         return value
 
+    @field_validator("subject_fragment")
+    @classmethod
+    def subject_must_be_one_line(cls, value: str) -> str:
+        if any(char in value for char in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+            raise ValueError("件名は1行にしてください")
+        return value
+
 
 class AudienceMessages(StrictModel):
     invitation: MessagePart
@@ -111,6 +122,11 @@ class ResponseMetadata(StrictModel):
 
     request_id: str | None = Field(default=None, max_length=256)
     usage: TokenUsage | None = None
+    response_format: ResponseFormat | None = None
+    model: str | None = Field(default=None, max_length=256)
+    inference_ms: int | None = Field(default=None, ge=0)
+    cost: Decimal | None = Field(default=None, ge=0)
+    cost_currency: Literal["usd", "jpy"] | None = None
 
 
 class GenerationResult(StrictModel):
@@ -231,19 +247,51 @@ def _is_transient(error: BaseException) -> bool:
     return status in {408, 409, 429} or (status is not None and status >= 500)
 
 
-def _unsupported_response_format(error: BaseException) -> bool:
+def _explicitly_unsupported_parameter(error: BaseException, *names: str) -> bool:
     if _status_code(error) != 400:
         return False
     text = str(error).lower()
-    return any(word in text for word in ("response_format", "json_schema", "json_object"))
+    if any(marker in text for marker in ("invalid schema", "unsupported keyword", "validation error", "validation failed")):
+        return False
+    body = getattr(error, "body", None)
+    if isinstance(body, Mapping):
+        parameter = body.get("param")
+        code = body.get("code")
+        if parameter is not None and code is not None:
+            return (
+                isinstance(parameter, str)
+                and isinstance(code, str)
+                and parameter in names
+                and code in {"unsupported_parameter", "unsupported_value"}
+            )
+    return any(name in text for name in names) and any(
+        phrase in text
+        for phrase in (
+            "unsupported parameter",
+            "is unsupported",
+            "are unsupported",
+            "not support",
+            "unknown parameter",
+            "unknown field",
+            "unrecognized parameter",
+        )
+    )
+
+
+def _unsupported_response_format(error: BaseException) -> bool:
+    return _explicitly_unsupported_parameter(error, "response_format", "json_schema", "json_object")
 
 
 def _unsupported_max_completion_tokens(error: BaseException) -> bool:
-    return _status_code(error) == 400 and "max_completion_tokens" in str(error)
+    return _explicitly_unsupported_parameter(error, "max_completion_tokens")
 
 
 def _classify(error: BaseException) -> FailureKind:
-    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+    try:
+        from openai import APITimeoutError
+    except ImportError:
+        APITimeoutError = TimeoutError
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError, APITimeoutError)):
         return "timeout"
     if isinstance(error, json.JSONDecodeError):
         return "invalid_json"
@@ -274,32 +322,109 @@ def _content_text(content: Any) -> str:
     return ""
 
 
-def _safe_metadata(response: Any) -> ResponseMetadata:
-    request_id = getattr(response, "_request_id", None) or getattr(response, "request_id", None)
-    if not isinstance(request_id, str):
-        request_id = None
+def _safe_text(value: Any, maximum: int = 256) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > maximum or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None
+    return value
+
+
+def _safe_nonnegative_int(value: Any, *, header: bool = False) -> int | None:
+    if header and isinstance(value, str) and 0 < len(value) <= 20:
+        if value.isascii() and value.isdigit():
+            value = int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _header(headers: Any, name: str) -> Any:
+    return headers.get(name) if hasattr(headers, "get") else None
+
+
+def _safe_metadata(
+    response: Any,
+    *,
+    headers: Any = None,
+    response_format: ResponseFormat | None = None,
+) -> ResponseMetadata:
+    request_id = _safe_text(
+        getattr(response, "_request_id", None) or getattr(response, "request_id", None)
+    ) or _safe_text(_header(headers, "X-Request-ID"))
     usage_value = getattr(response, "usage", None)
     usage = None
     if usage_value is not None:
-        usage = TokenUsage(
-            **{
-                name: getattr(usage_value, name, None)
+        values = {
+            name: _safe_nonnegative_int(
+                getattr(usage_value, name, None)
                 if not isinstance(usage_value, Mapping)
                 else usage_value.get(name)
-                for name in ("prompt_tokens", "completion_tokens", "total_tokens")
-            }
-        )
-    return ResponseMetadata(request_id=request_id, usage=usage)
+            )
+            for name in ("prompt_tokens", "completion_tokens", "total_tokens")
+        }
+        if any(value is not None for value in values.values()):
+            usage = TokenUsage(**values)
+
+    model = _safe_text(_header(headers, "X-Model"))
+    inference_ms = _safe_nonnegative_int(_header(headers, "X-Inference-Ms"), header=True)
+    cost = None
+    cost_currency = _header(headers, "X-Cost-Currency")
+    if isinstance(cost_currency, str):
+        cost_currency = cost_currency.strip().lower()
+        if cost_currency not in {"usd", "jpy"}:
+            cost_currency = None
+    else:
+        cost_currency = None
+    raw_cost = _header(headers, "X-Cost")
+    if cost_currency is not None and isinstance(raw_cost, str) and 0 < len(raw_cost) <= 64:
+        try:
+            normalized_cost = raw_cost.strip()
+            integer, dot, fraction = normalized_cost.partition(".")
+            valid_decimal = (
+                integer.isascii()
+                and integer.isdigit()
+                and (not dot or (fraction.isascii() and fraction.isdigit()))
+                and len(integer + fraction) <= 24
+            )
+            candidate = Decimal(normalized_cost) if valid_decimal else Decimal("NaN")
+            if candidate.is_finite():
+                cost = candidate
+        except (InvalidOperation, ValueError):
+            pass
+    if cost is None:
+        cost_currency = None
+    return ResponseMetadata(
+        request_id=request_id,
+        usage=usage,
+        response_format=response_format,
+        model=model,
+        inference_ms=inference_ms,
+        cost=cost,
+        cost_currency=cost_currency,
+    )
 
 
-def _parse_response(response: Any, audience: Audience) -> tuple[AudienceGeneration, ResponseMetadata]:
+def _parse_response(
+    response: Any,
+    audience: Audience,
+    *,
+    headers: Any = None,
+    response_format: ResponseFormat | None = None,
+) -> tuple[AudienceGeneration, ResponseMetadata]:
     choices = getattr(response, "choices", None) or []
     if not choices:
         raise _ResponseError("empty_response", "最終回答が返りませんでした")
     choice = choices[0]
-    if getattr(choice, "finish_reason", None) == "length":
+    finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason == "length":
         raise _ResponseError("length", "トークン上限に達したため未完了です")
+    if finish_reason != "stop":
+        raise _ResponseError("incomplete_response", "応答が正常終了しなかったため未完了です")
     message = getattr(choice, "message", None)
+    if getattr(message, "refusal", None) is not None or getattr(message, "tool_calls", None):
+        raise _ResponseError("incomplete_response", "拒否またはツール呼出しを含むため未完了です")
+    if getattr(message, "function_call", None):
+        raise _ResponseError("incomplete_response", "ツール呼出しを含むため未完了です")
     text = _content_text(getattr(message, "content", None)).strip()
     if not text:
         raise _ResponseError("empty_response", "最終回答の本文が空です")
@@ -308,7 +433,7 @@ def _parse_response(response: Any, audience: Audience) -> tuple[AudienceGenerati
     result = AudienceGeneration.model_validate(decoded)
     if result.audience != audience:
         raise _ResponseError("validation_error", "応答の受取人区分が要求と一致しません")
-    return result, _safe_metadata(response)
+    return result, _safe_metadata(response, headers=headers, response_format=response_format)
 
 
 async def agenerate_message_parts(
@@ -391,11 +516,18 @@ async def agenerate_message_parts(
         try:
             from openai import AsyncOpenAI
 
+            parsed_url = urlsplit(base_url)
+            is_public_aiand = (
+                parsed_url.scheme == "https"
+                and parsed_url.hostname == "api.aiand.com"
+                and parsed_url.port in {None, 443}
+            )
             client = AsyncOpenAI(
                 base_url=base_url,
                 api_key=api_key,
                 max_retries=0,
                 timeout=REQUEST_TIMEOUT_SECONDS,
+                default_headers={"X-Aiand-Metrics": "true"} if is_public_aiand else None,
             )
         except Exception:
             failure = GenerationFailure(
@@ -419,16 +551,23 @@ async def agenerate_message_parts(
             additional_attempts += 1
             return True
 
+    formats: list[dict[str, Any] | None] = [
+        _response_schema(),
+        {"type": "json_object"},
+        None,
+    ]
+    format_names: tuple[ResponseFormat, ...] = ("json_schema", "json_object", "prompt_json")
+    # 明示的な非対応と成功した互換選択を以後の区分・再試行でも使う。
+    compatibility = {"format_index": 0, "token_parameter": "max_completion_tokens"}
+
     async def create_completion(audience: Audience) -> tuple[AudienceGeneration, ResponseMetadata]:
         nonlocal api_calls
-        formats: list[dict[str, Any] | None] = [
-            _response_schema(),
-            {"type": "json_object"},
-            None,
-        ]
-        format_index = 0
-        token_parameter = "max_completion_tokens"
+        format_index = compatibility["format_index"]
+        token_parameter = compatibility["token_parameter"]
         while True:
+            format_index = max(format_index, compatibility["format_index"])
+            if compatibility["token_parameter"] == "max_tokens":
+                token_parameter = "max_tokens"
             kwargs: dict[str, Any] = {
                 "model": model_id,
                 "messages": _messages(context, audience),
@@ -441,8 +580,21 @@ async def agenerate_message_parts(
                 kwargs["response_format"] = response_format
             try:
                 api_calls += 1
-                response = await client.chat.completions.create(**kwargs)
-                return _parse_response(response, audience)
+                headers = None
+                if owns_client:
+                    raw = await client.chat.completions.with_raw_response.create(**kwargs)
+                    headers = raw.headers
+                    response = raw.parse()
+                else:
+                    # 既存の .create 注入モックや独自接続の公開境界は変えない。
+                    response = await client.chat.completions.create(**kwargs)
+                compatibility["format_index"] = max(compatibility["format_index"], format_index)
+                return _parse_response(
+                    response,
+                    audience,
+                    headers=headers,
+                    response_format=format_names[format_index],
+                )
             except _ResponseError:
                 raise
             except (json.JSONDecodeError, ValidationError):
@@ -450,9 +602,11 @@ async def agenerate_message_parts(
             except Exception as error:
                 if _unsupported_response_format(error) and format_index < len(formats) - 1:
                     format_index += 1
+                    compatibility["format_index"] = max(compatibility["format_index"], format_index)
                     continue
                 if _unsupported_max_completion_tokens(error) and token_parameter == "max_completion_tokens":
                     token_parameter = "max_tokens"
+                    compatibility["token_parameter"] = token_parameter
                     continue
                 raise
 
@@ -479,7 +633,7 @@ async def agenerate_message_parts(
                     raise
                 except Exception as error:
                     kind = error.kind if isinstance(error, _ResponseError) else _classify(error)
-                    retryable = kind in {"timeout", "invalid_json", "validation_error"} or _is_transient(error)
+                    retryable = kind in {"timeout", "invalid_json"} or _is_transient(error)
                     can_retry = (
                         retryable
                         and attempts == 1
@@ -494,6 +648,7 @@ async def agenerate_message_parts(
                         "validation_error": "応答が必須スキーマを満たしていません",
                         "empty_response": "最終回答の本文が空です",
                         "length": "トークン上限に達したため未完了です",
+                        "incomplete_response": "応答が正常終了しなかったため未完了です",
                     }
                     detail = (
                         error.detail
