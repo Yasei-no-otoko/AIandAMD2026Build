@@ -233,21 +233,18 @@ def test_dept_title_in_badge_spec(v1):
     for spec in specs.values():
         assert hasattr(spec, "dept_title")
         participant = next(p for p in v1 if p.participant_id == spec.participant_id)
-        dept = participant.department.strip()
         title = participant.title.strip()
         company = participant.company_name.strip()
-        expected = ""
-        if len(company) <= 18:
-            if dept and title:
-                expected = f"{dept}　{title}"
-            elif dept:
-                expected = dept
-            elif title:
-                expected = title
-        assert spec.dept_title == expected, f"{spec.participant_id}: {spec.dept_title!r} != {expected!r}"
+        if len(company) > 18 and title:
+            assert spec.dept_title == "", f"{spec.participant_id}: expected empty dept_title, got {spec.dept_title!r}"
+            assert title in spec.line1, f"{spec.participant_id}: title should be in line1"
+        elif title:
+            assert spec.dept_title == title, f"{spec.participant_id}: {spec.dept_title!r} != {title!r}"
+        else:
+            assert spec.dept_title == "", f"{spec.participant_id}: expected empty dept_title"
 
 
-def test_dept_title_skipped_when_company_long(v1):
+def test_dept_title_embeded_in_line1_when_company_long(v1):
     event = event_on(10)
     participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner")
     long_name = "寿" + "限" * 18 + "社"  # 20 chars
@@ -255,7 +252,8 @@ def test_dept_title_skipped_when_company_long(v1):
     long = replace(participant, company_name=long_name)
     specs = build_badge_specs(event, (), (long,), BADGE_SPEC)
     for spec in specs.values():
-        assert spec.dept_title == "", f"Expected empty dept_title for long company, got {spec.dept_title!r}"
+        assert spec.dept_title == "", f"Expected empty dept_title for long company"
+        assert long.title.strip() in spec.line1, f"Title should be embeded in line1: {spec.line1}"
 
 
 def test_pdf_rendering_produces_valid_output():

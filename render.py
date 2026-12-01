@@ -30,18 +30,7 @@ PX_TO_MM = 25.4 / 96
 
 
 def _build_dept_title(clean: dict[str, str]) -> str:
-    company = clean.get("会社名", "")
-    if len(company) > 18:
-        return ""
-    dept = clean.get("部署", "")
-    title_val = clean.get("役職", "")
-    if dept and title_val:
-        return f"{dept}　{title_val}"
-    if dept:
-        return dept
-    if title_val:
-        return title_val
-    return ""
+    return clean.get("役職", "").strip()
 
 
 def render_badges(
@@ -107,7 +96,13 @@ class _DeptBadgeRenderer:
     def badge_fields(self, row: dict) -> dict:
         fields = self._base.badge_fields(row)
         clean = {k: (v or "").strip() for k, v in row.items()}
-        fields["dept_title"] = _build_dept_title(clean)
+        title_val = clean.get("役職", "")
+        company = clean.get("会社名", "")
+        if len(company) > 18 and title_val:
+            fields["line1"] = fields["line1"] + "\n" + title_val
+            fields["dept_title"] = ""
+        else:
+            fields["dept_title"] = title_val
         return fields
 
     def draw_face(self, c, f: dict) -> None:
@@ -223,12 +218,20 @@ def _clean_rows(rows: Sequence[Mapping[str, object]], spec: dict) -> list[dict[s
             template = type_spec["line1_with_title"]
         if badge_type == "登壇者席用" and not clean.get("役職"):
             template = type_spec["line1_without_title"]
+        line1 = template.format(**clean)
+        title_val = clean.get("役職", "")
+        company = clean.get("会社名", "")
+        if len(company) > 18 and title_val:
+            line1 = line1 + "\n" + title_val
+            dept_title = ""
+        else:
+            dept_title = title_val
         fields.append({
             "id": clean.get("参加者ID", ""),
             "type": badge_type,
-            "line1": template.format(**clean),
+            "line1": line1,
             "line2": type_spec["line2"].format(**clean),
-            "dept_title": _build_dept_title_from_clean(clean),
+            "dept_title": dept_title,
         })
     order = {name: index for index, name in enumerate(spec["output_order"])}
     return sorted(fields, key=lambda field: (order.get(field["type"], 99), field["id"]))

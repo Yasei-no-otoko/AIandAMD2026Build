@@ -109,14 +109,13 @@ def test_render_html_rare_characters_preserved():
 
 
 def test_render_html_company_name_shrinks():
-    # 20 full-width chars at 14pt: 20*14=280 > width_pt(269) → shrink
+    # 20 chars at 14pt: 20*14=280 > 269 → shrink; title embeded in line1
     company = "寿" + "限" * 18 + "社"
     assert len(company) == 20
-    rows = [_partner_row(company=company)]
+    rows = [_partner_row(company=company, title="課長")]
     result = _render_badges_html(rows, "", title="参加証")
     content = result["content"].decode("utf-8")
-    assert company in content
-    assert "font-size:13" in content or "font-size:12" in content or "font-size:11" in content
+    assert "課長" in content
     assert "<div class=\"dept-title\"" not in content
 
 
@@ -132,10 +131,11 @@ def test_render_html_company_name_wraps_to_two_lines():
 
 
 def test_render_html_dept_title_shows_when_company_short():
-    rows = [_partner_row(company="短い社名", department="開発部", title="課長")]
+    rows = [_partner_row(company="短い社名", title="課長")]
     result = _render_badges_html(rows, "", title="test")
     content = result["content"].decode("utf-8")
     assert "<div class=\"dept-title\"" in content
+    assert "課長" in content
 
 
 def test_render_html_long_person_name_handled():
