@@ -281,8 +281,7 @@ def restore_snapshot(content: bytes) -> None:
             raise ValueError("確定版の業務検証に失敗しました")
         parts = decode_accepted_parts(accepted["message_parts"])
         records, drafts = materialize_outputs(base_event, base_companies, base_people, parts)
-        fingerprints = {key: output_fingerprint(record) for key, record in records.items()}
-        if fingerprints != accepted["output_fingerprints"]:
+        if not output_fingerprints_match(records, accepted["output_fingerprints"]):
             raise ValueError("確定版の出力指紋が再構築結果と一致しません")
         from render import render_badges
         current_art = render_badges(badge_rows(base_event, base_companies, base_people), title="参加証")
@@ -352,6 +351,27 @@ def output_fingerprint(record: OutputRecord) -> str:
     content = json.dumps(record.payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), default=lambda value: _enum_value(value))
     return sha256(content.encode("utf-8")).hexdigest()
+
+
+def output_fingerprints_match(
+    records: Mapping[str, OutputRecord], expected: Mapping[str, str]
+) -> bool:
+    """新形式を優先し、役職追加前の確定版も旧指紋として照合する。"""
+    if {key: output_fingerprint(record) for key, record in records.items()} == expected:
+        return True
+    legacy = {}
+    for key, record in records.items():
+        if record.kind != "badge":
+            legacy[key] = record
+            continue
+        role = record.payload.get("dept_title", "")
+        payload = {name: value for name, value in record.payload.items() if name != "dept_title"}
+        if role and isinstance(payload.get("line1"), str):
+            suffix = f"\n{role}"
+            if payload["line1"].endswith(suffix):
+                payload["line1"] = payload["line1"][:-len(suffix)]
+        legacy[key] = replace(record, payload=payload)
+    return {key: output_fingerprint(record) for key, record in legacy.items()} == expected
 
 
 def badge_specification() -> dict[str, Any]:

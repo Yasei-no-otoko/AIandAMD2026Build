@@ -17,7 +17,6 @@ body { font-family: "BIZ UDGothic", "BIZ UDゴシック", "IPAexGothic", sans-se
 .band { position: absolute; top: var(--band-offset); left: var(--band-inset); right: var(--band-inset); height: var(--band-height); background: var(--band); }
 .label { position: absolute; top: var(--band-offset); left: var(--band-inset); right: var(--band-inset); height: var(--band-height); color: var(--label-color); font-size: var(--label-size); font-weight: 700; line-height: var(--band-height); text-align: center; }
 .line1, .line2 { position: absolute; top: var(--top); left: {{SAFE_MARGIN}}mm; right: {{SAFE_MARGIN}}mm; height: var(--box-height); display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-color); font-size: var(--font-size); line-height: var(--line-height); text-align: center; }
-.dept-title { position: absolute; top: var(--dept-top); left: {{SAFE_MARGIN}}mm; right: {{SAFE_MARGIN}}mm; height: var(--dept-height); display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--dept-color); font-size: var(--dept-size); line-height: 1.2; text-align: center; }
 @media screen { .sheet { margin: 8px; box-shadow: 0 0 4px #888; } }
 @media print { html, body { width: {{PAPER_WIDTH}}mm; } .sheet { margin: 0; box-shadow: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
 </style>

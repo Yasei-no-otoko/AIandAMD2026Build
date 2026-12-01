@@ -121,7 +121,7 @@ source .venv/bin/activate
 python -m pytest -q
 ```
 
-自動テスト68件で、提供名簿の取込、宛先、実参加と御礼の判定、名札差分、台紙描画とHTML代替、モデル応答の検証と再試行上限を確認しました。
+自動テスト80件で、提供名簿の取込、宛先、実参加と御礼の判定、名札差分、役職変更の差分検出、台紙描画とHTML代替、旧snapshotの復元互換、モデル応答の検証と再試行上限を確認しました。
 
 2026-12-01 に Streamlit の操作経路を使って公開 ai& API で実測しました。基準日は 2027-02-04 です。
 
@@ -183,6 +183,6 @@ python -m pytest -q
 - `render.py` / `templates/`: 名札PDFとHTML代替。
 - `exports.py`: CSV・ZIP・snapshot・manifest。
 - `demo/provided/`: 提供原本（変更禁止）。`demo/supplemental/`: 補助fixture。
-- `tests/`: 68件の単体テスト（受入39件・台紙描画29件）。
+- `tests/`: 80件の単体テスト（受入17件・台紙描画46件・モデル17件）。
 
 チーム内の共有資料として扱い、実データ・APIキーはコミットしないでください。

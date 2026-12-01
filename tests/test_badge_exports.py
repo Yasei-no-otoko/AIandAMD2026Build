@@ -10,7 +10,9 @@ from unittest.mock import patch
 import pytest
 
 from render import (
+    _DeptBadgeRenderer,
     _clean_rows,
+    _fit_multiline,
     _html_lines,
     _html_width,
     _load_html_spec,
@@ -115,7 +117,8 @@ def test_render_html_company_name_shrinks():
     rows = [_partner_row(company=company, title="課長")]
     result = _render_badges_html(rows, "", title="参加証")
     content = result["content"].decode("utf-8")
-    assert "課長" in content
+    assert "font-size:13" in content
+    assert "<br>課長" in content
     assert "<div class=\"dept-title\"" not in content
 
 
@@ -130,12 +133,21 @@ def test_render_html_company_name_wraps_to_two_lines():
     assert "<div class=\"dept-title\"" not in content
 
 
-def test_render_html_dept_title_shows_when_company_short():
+def test_render_html_role_is_second_line_when_company_short():
     rows = [_partner_row(company="短い社名", title="課長")]
     result = _render_badges_html(rows, "", title="test")
     content = result["content"].decode("utf-8")
-    assert "<div class=\"dept-title\"" in content
-    assert "課長" in content
+    assert "短い社名<br>課長" in content
+    assert "<div class=\"dept-title\"" not in content
+
+
+def test_clean_rows_does_not_duplicate_manager_or_speaker_role():
+    fields = _clean_rows([_manager_row(title="営業部長"), _speaker_row(title="教授")], _spec())
+    for field in fields:
+        assert field["dept_title"] == ""
+        assert "\n" not in field["line1"]
+    assert fields[0]["line1"].count("営業部長") == 1
+    assert fields[1]["line1"].count("教授") == 1
 
 
 def test_render_html_long_person_name_handled():
@@ -425,3 +437,96 @@ def test_render_badges_warning_when_overflow():
     with patch("render._load_provided_renderer", side_effect=RuntimeError("no reportlab")):
         result = render_badges(rows, title="参加証")
     assert any("収まりません" in w for w in result["warnings"])
+
+
+def test_multiline_role_is_third_line_after_two_line_company():
+    company = "寿" * 30
+    field = _clean_rows([_partner_row(company=company, title="課長")], _spec())[0]
+    lines, size, overflow = _html_lines(field["line1"], _spec()["line1"], _spec())
+    assert len(lines) == 3
+    assert lines[-1] == "課長"
+    assert not overflow
+
+
+def test_multiline_combined_height_and_count_are_checked():
+    box = _spec()["line1"]
+    lines, size, overflow = _fit_multiline("寿" * 40 + "\n" + "寿" * 40, box, _spec(), _html_width)
+    assert len(lines) == 4
+    assert overflow
+    result = _render_badges_html([_partner_row(company="寿" * 40, title="寿" * 40)], "", title="test")
+    assert any("収まりません" in warning for warning in result["warnings"])
+
+
+class _FakeCanvas:
+    def __init__(self, *args, **kwargs):
+        self.calls = [("init", args, kwargs)]
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return self
+        return call
+
+
+class _FakeBaseRenderer:
+    font_r = "fake-font"
+
+    def __init__(self):
+        self.warnings = []
+
+    def badge_fields(self, row):
+        return {
+            "id": row["参加者ID"], "type": "パートナー用",
+            "line1": row["会社名"], "line2": row["氏名"] + " 様",
+        }
+
+    def draw_face(self, canvas, field):
+        canvas.calls.append(("base_face", field["id"], field["line1"]))
+
+    def _check_glyphs(self, participant_id, text, font):
+        return None
+
+
+def test_pdf_adapter_draws_both_faces_pages_and_propagates_warnings(tmp_path):
+    base = _FakeBaseRenderer()
+    canvases = []
+
+    def canvas_factory(*args, **kwargs):
+        canvas = _FakeCanvas(*args, **kwargs)
+        canvases.append(canvas)
+        return canvas
+
+    renderer = _DeptBadgeRenderer(
+        base, _spec(), canvas_factory=canvas_factory,
+        text_measure=lambda text, font, size: _html_width(text, size),
+        hex_color=lambda value: value,
+    )
+    rows = [_partner_row(f"P{x:04d}", title=f"役職{x}") for x in range(4)]
+    rows.append(_partner_row("P0004", company="寿" * 20, title="専門役"))
+    pages = renderer.render(rows, tmp_path / "badges.pdf", "参加証")
+    assert pages == 2
+    canvas = canvases[0]
+    assert len([call for call in canvas.calls if call[0] == "showPage"]) == 2
+    assert len([call for call in canvas.calls if call[0] == "rotate" and call[1] == (180,)]) == 5
+    base_faces = [call for call in canvas.calls if call[0] == "base_face"]
+    assert len(base_faces) == 10
+    assert all(call[2] == "" for call in base_faces)
+    drawn_roles = [call[1][2] for call in canvas.calls if call[0] == "drawCentredString" and call[1][2] == "専門役"]
+    assert len(drawn_roles) == 2
+    assert renderer.warnings is base.warnings
+
+
+def test_pdf_adapter_reports_combined_multiline_overflow(tmp_path):
+    base = _FakeBaseRenderer()
+    base.warnings.append("既存の警告")
+    renderer = _DeptBadgeRenderer(
+        base, _spec(), canvas_factory=_FakeCanvas,
+        text_measure=lambda text, font, size: _html_width(text, size),
+        hex_color=lambda value: value,
+    )
+    renderer.render(
+        [_partner_row(company="寿" * 40, title="寿" * 40)],
+        tmp_path / "overflow.pdf", "参加証",
+    )
+    assert renderer.warnings[0] == "既存の警告"
+    assert any("収まりません" in warning for warning in renderer.warnings)

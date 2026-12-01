@@ -227,42 +227,69 @@ def test_badge_lines_preserve_person_text_and_use_type_mapping(v1):
         assert "　" in spec.line1
 
 
-def test_dept_title_in_badge_spec(v1):
+def test_dept_title_in_badge_spec_has_no_duplicate_operator(v1):
     event = event_on(10)
     specs = build_badge_specs(event, (), v1, BADGE_SPEC)
     for spec in specs.values():
-        assert hasattr(spec, "dept_title")
         participant = next(p for p in v1 if p.participant_id == spec.participant_id)
         title = participant.title.strip()
-        company = participant.company_name.strip()
-        if len(company) > 18 and title:
-            assert spec.dept_title == "", f"{spec.participant_id}: expected empty dept_title, got {spec.dept_title!r}"
-            assert title in spec.line1, f"{spec.participant_id}: title should be in line1"
-        elif title:
-            assert spec.dept_title == title, f"{spec.participant_id}: {spec.dept_title!r} != {title!r}"
+        if participant.audience.value in {"manager", "speaker"} or not title:
+            assert spec.dept_title == ""
         else:
-            assert spec.dept_title == "", f"{spec.participant_id}: expected empty dept_title"
+            assert spec.dept_title == title
+            assert spec.line1.endswith(f"\n{title}")
+        if title:
+            assert spec.line1.count(title) == 1
 
 
-def test_dept_title_embeded_in_line1_when_company_long(v1):
+def test_dept_title_has_same_line1_rule_for_short_and_long_company(v1):
     event = event_on(10)
-    participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner")
-    long_name = "寿" + "限" * 18 + "社"  # 20 chars
-    from dataclasses import replace
-    long = replace(participant, company_name=long_name)
-    specs = build_badge_specs(event, (), (long,), BADGE_SPEC)
-    for spec in specs.values():
-        assert spec.dept_title == "", f"Expected empty dept_title for long company"
-        assert long.title.strip() in spec.line1, f"Title should be embeded in line1: {spec.line1}"
+    participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner" and p.title)
+    for company in ("短い社名", "寿" + "限" * 18 + "社"):
+        changed = replace(participant, company_name=company)
+        specs = build_badge_specs(event, (), (changed,), BADGE_SPEC)
+        spec = next(iter(specs.values()))
+        assert spec.line1 == f"{company}\n{participant.title}"
+        assert spec.dept_title == participant.title
 
 
-def test_pdf_rendering_produces_valid_output():
-    from render import render_badges
+def test_role_only_change_triggers_badge_reprint(v1):
+    event = event_on(10)
+    participant = next(p for p in v1 if p.rsvp.value == "confirmed" and p.audience.value == "partner" and p.title)
+    changed = replace(participant, title="新役職", updated_at="2099-01-01 00:00")
+    before = build_output_records(event, (), (participant,), BADGE_SPEC)
+    after = build_output_records(event, (), (changed,), BADGE_SPEC)
+    changes = diff_outputs(before, after).for_kind(before, after, "badge")
+    assert len(changes.updated) == 1
+    key = changes.updated[0]
+    assert before[key].payload["dept_title"] == participant.title
+    assert after[key].payload["dept_title"] == "新役職"
+
+
+def test_new_and_legacy_badge_fingerprints_restore_and_reject_tampering():
+    from app import output_fingerprint, output_fingerprints_match
+    from schemas import OutputRecord
+    old_payload = {"line1": "会社名", "line2": "山田 太朗 様", "badge_type": "パートナー用", "label": None}
+    new_payload = {**old_payload, "line1": "会社名\n部長", "dept_title": "部長"}
+    current = {"badge": OutputRecord("badge", "badge", payload=new_payload)}
+    assert output_fingerprints_match(current, {"badge": output_fingerprint(current["badge"])})
+    old = OutputRecord("badge", "badge", payload=old_payload)
+    assert output_fingerprints_match(current, {"badge": output_fingerprint(old)})
+    assert not output_fingerprints_match(current, {"badge": "a" * 64})
+
+
+def test_pdf_rendering_produces_valid_output_when_dependencies_available():
+    import render
+    try:
+        module = render._load_provided_renderer()
+        module.BadgeRenderer(module.load_spec(render.BADGE_SPEC))
+    except (Exception, SystemExit) as exc:
+        pytest.skip(f"ReportLabまたは日本語フォントを利用できません: {exc}")
     rows = [
         {"参加者ID": "P0001", "参加区分": "パートナー", "名札種別": "パートナー用",
          "会社名": "テスト株式会社", "部署": "開発部", "役職": "課長", "氏名": "山田 太朗"},
     ]
-    result = render_badges(rows, title="test")
+    result = render.render_badges(rows, title="test")
     assert result["extension"] == ".pdf"
     assert result["pages"] == 1
     assert len(result["content"]) > 1000
