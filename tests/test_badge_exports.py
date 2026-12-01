@@ -331,17 +331,25 @@ def test_html_lines_short_text_fits():
 def test_html_lines_long_text_wraps():
     box = {"max_pt": 14, "min_pt": 9, "max_lines": 2, "height_mm": 12}
     spec_data = _spec()
-    lines, size, overflow = _html_lines("非常に長い会社名株式会社国際事業本部", box, spec_data)
-    assert len(lines) in (1, 2)
+    # 1 line at min_pt(9pt) ≤ 29 full-width chars → 40 chars forces 2-line split
+    long_text = "寿" + "限" * 38 + "寿"
+    assert len(long_text) == 40
+    lines, size, overflow = _html_lines(long_text, box, spec_data)
+    assert len(lines) == 2
+    assert not overflow
 
 
 def test_html_lines_extremely_long_text_warns():
     box = {"max_pt": 14, "min_pt": 9, "max_lines": 2, "height_mm": 12}
     spec_data = _spec()
-    lines, size, overflow = _html_lines("寿限限限限限限限限限限限限限限限限限限限太郎", box, spec_data)
-    assert len(lines) in (1, 2)
-    if overflow:
-        assert size == box["min_pt"]
+    # 2-line at min_pt(9pt): each line ≤29 chars. Both halves must exceed width.
+    # Use 62 full-width chars → split 31+31 → 31*9=279 > 269 → overflow
+    long_text = "寿" + "限" * 60 + "寿"
+    assert len(long_text) >= 60
+    lines, size, overflow = _html_lines(long_text, box, spec_data)
+    assert len(lines) == 2
+    assert overflow
+    assert size == box["min_pt"]
 
 
 def test_html_width_fullwidth_is_larger():
@@ -387,7 +395,10 @@ def test_render_badges_falls_back_to_html_when_pdf_unavailable():
 
 
 def test_render_badges_warning_when_overflow():
-    rows = [_partner_row(name="寿限限限限限限限限限限限限限限限限限限限限限限限限")]
+    # line2 box: max_pt=40 min_pt=20. 28 full-width chars → "{name} 様"=30 chars
+    # 2-line at min_pt(20pt): each line ≤13 chars → 15+15 both overflow
+    long_name = "寿限限限限限限限限限限限限限限限限限限限限限限限限限限限"
+    rows = [_partner_row(name=long_name)]
     with patch("render._load_provided_renderer", side_effect=RuntimeError("no reportlab")):
         result = render_badges(rows, title="参加証")
-    assert any("収まりません" in w for w in result["warnings"]) or result["pages"] >= 1
+    assert any("収まりません" in w for w in result["warnings"])
