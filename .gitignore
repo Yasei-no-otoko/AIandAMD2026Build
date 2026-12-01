@@ -9,3 +9,5 @@ __pycache__/
 outputs/
 
 .vercel
+
+CLAUDE.local.md
