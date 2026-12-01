@@ -108,11 +108,25 @@ def test_render_html_rare_characters_preserved():
     assert "德永 太朗" in content
 
 
-def test_render_html_long_company_name_shrinks_or_wraps():
-    rows = [_partner_row(company="非常に長い会社名株式会社国際事業本部")]
+def test_render_html_company_name_shrinks():
+    # 20 full-width chars: 20*14=280 > width_pt(269) → shrink to ~13pt, 1 line
+    company = "寿" + "限" * 18 + "社"
+    assert len(company) == 20
+    rows = [_partner_row(company=company)]
     result = _render_badges_html(rows, "", title="参加証")
     content = result["content"].decode("utf-8")
-    assert "非常に長い会社名株式会社国際事業本部" in content
+    assert company in content
+    assert "font-size:13" in content or "font-size:12" in content or "font-size:11" in content
+
+
+def test_render_html_company_name_wraps_to_two_lines():
+    # 30 full-width chars: 1-line at min_pt(9pt)=29chars → force 2-line split
+    company = "寿" + "限" * 28 + "社"
+    assert len(company) == 30
+    rows = [_partner_row(company=company)]
+    result = _render_badges_html(rows, "", title="参加証")
+    content = result["content"].decode("utf-8")
+    assert "<br>" in content
 
 
 def test_render_html_long_person_name_handled():
