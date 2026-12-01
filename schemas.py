@@ -172,11 +172,13 @@ class Recipient:
     participant_id: str | None = None
     company_id: str | None = None
     company_name: str | None = None
+    department: str = ""
     participant_ids: tuple[str, ...] = ()
     name: str = ""
     email: str | None = None
     address_status: str = "confirmed"  # confirmed | needs_review | undeliverable
     participant_ids_needing_review: tuple[str, ...] = ()
+    actual_attendance: Attendance | None = None
 
     def key_for(self, event_id: str) -> str | None:
         """Return a person/company key, or an explicitly unconfirmed candidate key.
@@ -202,6 +204,10 @@ class Draft:
     subject: str
     body: str
     status: str = "ready"  # ready | address_needs_review
+    # None keeps legacy callers' manifest-based attachment behavior. A tuple is
+    # the actual selection, including an explicitly empty selection.
+    attachments: tuple[str, ...] | None = None
+    usage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +220,7 @@ class BadgeSpec:
     source_badge_type: str
     matches_source_type: bool
     label: str | None = None
+    dept_title: str = ""
 
 
 @dataclass(frozen=True)

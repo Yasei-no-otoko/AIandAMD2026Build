@@ -1,0 +1,27 @@
+{
+  "name": "aiandamd2026build",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "containers": [
+    {
+      "class_name": "StreamlitContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile",
+          "build_context": "../.."
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "STREAMLIT", "class_name": "StreamlitContainer" }
+    ]
+  },
+  "exports": {
+    "StreamlitContainer": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

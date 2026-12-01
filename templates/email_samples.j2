@@ -1,0 +1,76 @@
+{{ recipient_heading }}
+
+{% if absence_report %}開催が終了しましたので、開催概要をお知らせいたします。
+
+【開催報告】
+開催日：{{ event_date }}
+会場：{{ venue }}
+イベント名：{{ event_name }}
+
+開催内容の記録としてご確認ください。
+{% else %}{{ opening }}
+
+{% if mail_type == "invitation" %}{% if audience == "partner" %}出欠のご返信をお願いいたします。{% if registration_sheet %}参加者情報登録シートへのご記入もお願いいたします。{% else %}参加者情報の提出方法は事務局へご確認ください。{% endif %}
+
+提出期限：{{ submission_deadline }}
+{% elif audience == "speaker" %}ご出席の可否、名札（会社・所属・氏名）の表記、機材の希望についてご返信をお願いいたします。
+返信期限：{{ submission_deadline }}
+{% else %}出欠のご返信と、担当パートナーの確認をお願いいたします。
+回答期限：{{ submission_deadline }}
+{% endif %}名簿確定日：{{ roster_freeze_date }}
+{% if participant_id %}参加者ID：{{ participant_id }}
+{% endif %}
+【開催詳細】
+イベント名：{{ event_name }}
+日時：{{ event_datetime }}
+会場：{{ venue }}
+{% if items_to_bring %}持ち物：{{ items_to_bring }}
+{% endif %}{% if dress_code %}服装：{{ dress_code }}
+{% endif %}
+{% elif mail_type == "attendance_check" %}個人の出欠が未回答のため、出席または欠席のご返信をお願いいたします。
+返信期限（催促期限）：{{ reminder_due }}
+名簿確定日：{{ roster_freeze_date }}
+すでにご回答いただいている場合は、行き違いで失礼いたしました。
+
+【開催詳細】
+イベント名：{{ event_name }}
+日時：{{ event_datetime }}
+会場：{{ venue }}
+{% if items_to_bring %}持ち物：{{ items_to_bring }}
+{% endif %}{% if dress_code %}服装：{{ dress_code }}
+{% endif %}
+{% elif mail_type == "reminder" %}弊社で確認している情報では、貴社の参加者情報が未提出となっております。
+当初の提出期限：{{ submission_deadline }}
+提出方法：{% if registration_sheet %}{{ registration_sheet }} にご記入のうえ、このメールへの返信でご提出ください。{% else %}お手数ですが、事務局へ提出方法をご確認ください。{% endif %}
+
+催促期限：{{ reminder_due }}
+名簿確定日：{{ roster_freeze_date }}
+{% if reminder_overdue %}催促期限を過ぎています。速やかにご提出をお願いいたします。
+{% else %}期限までにご提出をお願いいたします。
+{% endif %}すでにお手続きいただいている場合は行き違いとなります。恐れ入りますが、提出状況をご連絡ください。
+
+【開催詳細】
+イベント名：{{ event_name }}
+日時：{{ event_datetime }}
+会場：{{ venue }}
+
+{% elif mail_type == "thanks" %}開催日：{{ event_date }}
+会場：{{ venue }}
+イベント名：{{ event_name }}
+
+{% if audience == "partner" %}ご参加いただき、誠にありがとうございました。
+当日のご感想をお聞かせいただけますと幸いです。
+{% elif audience == "speaker" %}登壇者としてご協力いただき、誠にありがとうございました。
+進行や機材についてのフィードバックをお聞かせいただけますと幸いです。
+{% else %}運営にご協力いただき、誠にありがとうございました。
+運営改善のため、当日の運営についてのご意見をお聞かせいただけますと幸いです。
+{% endif %}{% endif %}{{ closing }}
+{% endif %}
+{% if mail_type in ("invitation", "attendance_check", "reminder") and selected_attachments %}【添付予定】
+{% for name in selected_attachments %}・{{ name }}（実ファイル未提供）
+{% endfor %}
+{% endif %}
+{{ organizer_name }}
+{{ contact_department }}
+連絡先：{{ contact_email }}
+受付時間：{{ contact_hours }}

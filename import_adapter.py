@@ -132,16 +132,33 @@ def import_roster(source: str | Path | bytes | TextIO) -> ImportResult:
     duplicate_ids = sorted(participant_id for participant_id, count in Counter(ids).items() if count > 1)
     for participant_id in duplicate_ids:
         affected = tuple(p.participant_id for p in participants if p.participant_id == participant_id)
+        affected_rows = tuple(
+            row_number for row_number, p in enumerate(participants, start=2)
+            if p.participant_id == participant_id
+        )
+        company_names = tuple(sorted({
+            p.company_name for p in participants
+            if p.participant_id == participant_id and p.company_name
+        }))
         issues.append(ValidationIssue(
-            "duplicate_participant_id", f"参加者ID {participant_id} が重複しています。統合せず確認してください。",
-            IssueSeverity.ERROR, affected,
+            "duplicate_participant_id",
+            f"参加者ID {participant_id} がCSV行 {', '.join(map(str, affected_rows))} で重複しています。統合せず確認してください。",
+            IssueSeverity.ERROR, affected, company_names=company_names, row_numbers=affected_rows,
         ))
     duplicate_groups = find_duplicate_people(participants)
     for group in duplicate_groups:
+        group_values = (group.company_name, group.name, group.email)
+        affected_rows = tuple(
+            row_number
+            for row_number, participant in enumerate(participants, start=2)
+            if (participant.company_name, participant.name, participant.email.strip()) == group_values
+        )
         issues.append(ValidationIssue(
             "possible_duplicate_person",
-            f"別IDの同一人物候補: {', '.join(group.participant_ids)}。自動統合はしません。",
+            f"別IDの同一人物候補: {', '.join(group.participant_ids)}"
+            f"（{group.company_name}、CSV行 {', '.join(map(str, affected_rows))}）。自動統合はしません。",
             participant_ids=group.participant_ids, company_names=(group.company_name,),
+            row_numbers=affected_rows,
         ))
     return ImportResult(
         issues=tuple(issues), duplicate_groups=duplicate_groups,

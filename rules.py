@@ -103,7 +103,9 @@ def validate_inputs(
         ))
     duplicates = find_duplicate_people(participants)
     issues.extend(ValidationIssue(
-        "possible_duplicate_person", "別IDの同一人物候補です。自動統合・削除しません。",
+        "possible_duplicate_person",
+        f"別IDの同一人物候補: {', '.join(group.participant_ids)}"
+        f"（{group.company_name}／{group.name}）。自動統合・削除しません。",
         participant_ids=group.participant_ids, company_names=(group.company_name,),
     ) for group in duplicates)
 
@@ -186,9 +188,13 @@ def select_recipients(
     companies: Iterable[Company],
     participants: Iterable[Participant],
     mail_type: MailType | str,
+    *,
+    send_absence_report: bool = False,
 ) -> list[Recipient]:
     """Select business recipients; unconfirmed company addresses remain reviewable drafts."""
     mail_type = MailType(mail_type)
+    if type(send_absence_report) is not bool:
+        raise TypeError("send_absence_report は真偽値である必要があります")
     companies = tuple(companies)
     participants = tuple(participants)
     if mail_type == MailType.REMINDER and event.effective_as_of.date() <= event.submission_deadline:
@@ -214,6 +220,7 @@ def select_recipients(
                 name=contact_name or group.display_name,
                 email=contact_email.strip() if confirmed and contact_email else None,
                 address_status="confirmed" if confirmed else "needs_review",
+                participant_ids_needing_review=() if confirmed else group.participant_ids,
             ))
         return recipients
 
@@ -231,13 +238,20 @@ def select_recipients(
             attendance = participant.actual_attendance
             if company and participant.participant_id in company.actual_attendance:
                 attendance = company.actual_attendance[participant.participant_id]
-            eligible = attendance == Attendance.ATTENDED and isinstance(participant.audience, Audience)
+            eligible = attendance == Attendance.ATTENDED or (
+                send_absence_report
+                and attendance == Attendance.ABSENT
+                and participant.audience == Audience.PARTNER
+            )
+            eligible = eligible and isinstance(participant.audience, Audience)
         if eligible:
             recipients.append(Recipient(
                 mail_type=mail_type, audience=participant.audience,
                 participant_id=participant.participant_id, company_id=participant.company_id,
-                company_name=participant.company_name, participant_ids=(participant.participant_id,),
+                company_name=participant.company_name, department=participant.department,
+                participant_ids=(participant.participant_id,),
                 name=participant.name, email=participant.email.strip(),
+                actual_attendance=attendance if mail_type == MailType.THANKS else None,
             ))
     return recipients
 
@@ -266,24 +280,32 @@ def build_badge_specs(
         name = participant.name.strip()
         department = participant.department.strip()
         title = participant.title.strip()
+        title_in_template = False
         if badge_type == "パートナー用":
             line1, line2 = company, f"{name} 様"
         elif badge_type == "社員用":
-            line1 = f"{department}　{title}" if category in show_title and title else department
+            title_in_template = category in show_title and bool(title)
+            line1 = f"{department}　{title}" if title_in_template else department
             line2 = name
         elif badge_type == "登壇者席用":
+            title_in_template = bool(title)
             line1 = f"{company}・{title}" if title else company
             line2 = f"{name} 様"
         else:
             # A customized type map may provide its own fixed templates.
-            line1 = str(type_spec.get("line1", "{会社名}")).format(会社名=company, 部署=department, 役職=title)
+            template = str(type_spec.get("line1", "{会社名}"))
+            title_in_template = "{役職}" in template
+            line1 = template.format(会社名=company, 部署=department, 役職=title)
             line2 = str(type_spec.get("line2", "{氏名}")).format(氏名=name)
         key = f"{event.event_id}|{participant.participant_id}|{badge_type}"
+        dept_title = title if title and not title_in_template else ""
+        if dept_title:
+            line1 = f"{line1}\n{dept_title}"
         badges[key] = BadgeSpec(
             key=key, participant_id=participant.participant_id, badge_type=badge_type,
             line1=line1, line2=line2, source_badge_type=participant.source_badge_type,
             matches_source_type=participant.source_badge_type == badge_type,
-            label=type_spec.get("label"),
+            label=type_spec.get("label"), dept_title=dept_title,
         )
     return badges
 
@@ -332,6 +354,8 @@ def diff_outputs(
 def build_output_records(
     event: Event, companies: Iterable[Company], participants: Iterable[Participant],
     badge_spec: Mapping[str, Any] | None = None,
+    *,
+    send_absence_report: bool = False,
 ) -> dict[str, OutputRecord]:
     """Create deterministic semantic fingerprints for renderer integration.
 
@@ -354,7 +378,11 @@ def build_output_records(
     }
     outputs: dict[str, OutputRecord] = {}
     for mail_type in MailType:
-        for recipient in select_recipients(event, companies, participants, mail_type):
+        recipients = select_recipients(
+            event, companies, participants, mail_type,
+            send_absence_report=send_absence_report,
+        )
+        for recipient in recipients:
             key = recipient.key_for(event.event_id)
             if key is None:
                 continue  # A person or company/candidate identity is mandatory.
@@ -376,6 +404,7 @@ def build_output_records(
         outputs[key] = OutputRecord(
             key, "badge", participant_id=badge.participant_id, badge_type=badge.badge_type,
             payload={"line1": badge.line1, "line2": badge.line2,
-                     "badge_type": badge.badge_type, "label": badge.label},
+                     "badge_type": badge.badge_type, "label": badge.label,
+                     "dept_title": badge.dept_title},
         )
     return outputs

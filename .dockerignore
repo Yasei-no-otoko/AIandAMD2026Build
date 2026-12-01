@@ -1,0 +1,21 @@
+# Allow only the files the Streamlit image uses.
+*
+!requirements.txt
+!app.py
+!exports.py
+!import_adapter.py
+!llm.py
+!render.py
+!rules.py
+!schemas.py
+!templates/
+!templates/*
+!demo/
+!demo/provided/
+!demo/provided/badge_render.py
+!demo/provided/badge/
+!demo/provided/badge/badge_spec.json
+!demo/provided/data/
+!demo/provided/data/event.json
+!demo/provided/data/roster_v1.csv
+!demo/provided/data/roster_v2.csv
