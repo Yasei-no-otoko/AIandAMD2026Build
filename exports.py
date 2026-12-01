@@ -70,10 +70,8 @@ def _recipient_lines(recipient: Recipient) -> list[str]:
         return [line for line in (company, f"{name} 様" if name else "") if line]
     if not company:
         company = name
-        name = ""
-    if name and name != company:
-        return [f"{company} 御中" if company else "", f"{name} 様"]
-    return [f"{company} 御中" if company else ""]
+    recipient_label = name or company
+    return [f"{recipient_label} 様" if recipient_label else ""]
 
 
 def build_drafts(
@@ -273,9 +271,7 @@ def render_exports(
     rows = _draft_rows(current_drafts, snapshot, manifest)
     files["drafts_current.csv"] = _csv_bytes(_DRAFT_CSV_HEADER, rows)
     # 差分は必ず現行版の部分集合にし、復元時の古い候補を出力しない。
-    changed = {
-        key: draft for key, draft in changed_drafts.items() if key in current_drafts
-    }
+    changed = {key: current_drafts[key] for key in changed_drafts if key in current_drafts}
     changed_rows = _draft_rows(changed, snapshot, manifest)
     files["drafts_changed.csv"] = _csv_bytes(_DRAFT_CSV_HEADER, changed_rows)
 

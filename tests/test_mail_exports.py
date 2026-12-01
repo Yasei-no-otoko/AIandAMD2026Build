@@ -5,7 +5,7 @@ import io
 import json
 import zipfile
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -185,7 +185,7 @@ def test_participant_and_company_ids_addresses_and_review_status():
     assert company.status == "address_needs_review"
     assert rows[company.key]["対象ID"] == "C0001"
     assert rows[company.key]["状態"] == "address_needs_review"
-    assert company.body.startswith("株式会社確認 御中\n")
+    assert company.body.startswith("株式会社確認 様\n")
 
 
 def test_recipient_honorifics_are_not_duplicated_and_whitespace_is_trimmed():
@@ -216,8 +216,10 @@ def test_recipient_honorifics_are_not_duplicated_and_whitespace_is_trimmed():
     company = build_drafts(_event(), [company_recipient], _messages())[
         company_recipient.key_for(_event().event_id)
     ]
-    assert company.body.startswith("株式会社確認 御中\n確認 太郎 様\n")
-    assert "御中 御中" not in company.body
+    assert company.body.startswith("確認 太郎 様\n")
+    assert "株式会社確認" not in company.body
+    assert "御中" not in company.body
+    assert company.body.count("様") == 1
     assert "様 様" not in company.body
 
 
@@ -260,9 +262,24 @@ def test_unprovided_attachments_match_body_and_csv():
 
     for row in _rows(archive, "drafts_current.csv"):
         assert row["必要添付"] == expected
-        assert "【添付予定（実ファイル未提供）】" in row["本文"]
+        assert "【添付予定】\n" in row["本文"]
         for name in _event().attachment_names:
             assert f"・{name}（実ファイル未提供）" in row["本文"]
+
+
+def test_changed_csv_uses_current_draft_when_changed_draft_is_stale():
+    current = build_drafts(_event(), [_recipient()], _messages())
+    key, current_draft = next(iter(current.items()))
+    stale_draft = replace(current_draft, subject="古い件名", body="古い本文")
+
+    archive = _zip_bytes(current=current, changed={key: stale_draft})
+
+    current_row = _rows(archive, "drafts_current.csv")[0]
+    changed_row = _rows(archive, "drafts_changed.csv")[0]
+    assert changed_row == current_row
+    assert changed_row["件名"] == current_draft.subject
+    assert changed_row["本文"] == current_draft.body
+    assert "古い本文" not in changed_row["本文"]
 
 
 def test_zip_files_counts_rows_revoked_filtering_and_empty_badge_omissions():
@@ -309,16 +326,68 @@ def test_zip_files_counts_rows_revoked_filtering_and_empty_badge_omissions():
     ]
 
 
-def test_snapshot_json_is_restorable_and_json_metadata_matches_csv():
-    drafts = build_drafts(_event(), [_recipient()], _messages())
-    archive = _zip_bytes(current=drafts)
-    snapshot = _json(archive, "snapshot.json")
-    metrics = _json(archive, "metrics.json")
+def test_legacy_committed_snapshot_fingerprints_are_restorable(monkeypatch):
+    import app
+    from llm import AudienceGeneration
 
-    assert snapshot["event"]["event_name"] == "2027年度 パートナー会"
-    assert snapshot["event"]["start_at"] == "2027-03-05T15:00:00+09:00"
-    assert snapshot["event"]["attachment_names"] == list(_event().attachment_names)
-    assert metrics == {}
+    event = _event()
+    participants = tuple(
+        participant
+        for participant in import_roster(DATA_DIR / "roster_v1.csv").participants
+        if participant.participant_id == "P0011"
+    )
+    parts = app.decode_accepted_parts(_messages())
+    records, _ = app.materialize_outputs(event, (), participants, parts)
+    committed = {
+        "event": event,
+        "participants": participants,
+        "companies": (),
+        "records": records,
+        "message_parts": parts,
+        "version": 1,
+        "model_id": "legacy-model",
+        "generation_source": "実モデル生成",
+        "created_at": "2027-02-04T12:00:00+09:00",
+        "tone": app.TONES[0],
+        "source_label": "旧版確定版",
+    }
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+        __setattr__ = dict.__setitem__
+
+    monkeypatch.setattr(app.st, "session_state", SessionState())
+    app.st.session_state.editing = {
+        "event": event,
+        "participants": participants,
+        "companies": (),
+        "tone": app.TONES[0],
+    }
+    app.st.session_state.committed = committed
+    app.st.session_state.message_cache = {
+        audience.value: AudienceGeneration(
+            audience=audience.value, messages=parts[audience.value]
+        )
+        for audience in Audience
+    }
+    snapshot = json.loads(json.dumps(app.snapshot_for_committed(committed)))
+    legacy_fingerprints = deepcopy(snapshot["accepted"]["output_fingerprints"])
+
+    app.st.session_state.clear()
+    app.restore_snapshot(json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
+
+    restored = app.st.session_state.committed
+    assert restored is not None
+    assert {
+        key: app.output_fingerprint(record) for key, record in restored["records"].items()
+    } == legacy_fingerprints
+    assert all("【添付予定（実ファイル未提供）】" not in draft.body
+               for draft in restored["drafts"].values())
+    assert app.st.session_state.metrics == {
+        "api_calls": 0,
+        "message_reuse": True,
+        "restored": True,
+        "response_metadata": {},
+    }
 
 
 def _all_drafts(event, participants):

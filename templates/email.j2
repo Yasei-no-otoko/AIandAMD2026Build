@@ -18,7 +18,7 @@
 {% if reminder_overdue %}催促期限を過ぎています。速やかにご提出をお願いいたします。
 {% else %}期限までにご提出をお願いいたします。
 {% endif %}
-{% endif %}{% if mail_type in ("invitation", "attendance_check", "reminder") and attachment_names %}【添付予定（実ファイル未提供）】
+{% endif %}{% if mail_type in ("invitation", "attendance_check", "reminder") and attachment_names %}【添付予定】
 {% for name in attachment_names %}・{{ name }}（実ファイル未提供）
 {% endfor %}
 {% endif %}
